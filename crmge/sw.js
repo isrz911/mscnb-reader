@@ -11,7 +11,7 @@
    - state.json: what is stored, for bridge.js. */
 importScripts('reader-core.js');
 
-var VER = 'r23';
+var VER = 'r24';
 var PREFIX = 'msc-reader:' + MSCR.SCOPE + ':';
 var SHELL = PREFIX + VER;
 var FILES = ['./', 'reader-core.js', 'bridge.js', 'reader.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
@@ -119,7 +119,8 @@ function serveApp() {
       /* r19: with photos, the page learns before its own scripts run that /ph/... answers (as in the Live program,
          window.__MSC_PH); an own doctype first keeps standards mode, the page's doctype later is ignored */
       var body = MSCR.gunzip(gz).pipeThrough(appendTail('\n<script src="bridge.js"></script>\n'));
-      body = body.pipeThrough(prependHead('<!DOCTYPE html>' + OPENING + (hasPh ? '<script>window.__MSC_PH=1;</script>' : '') + '\n'));
+      /* r24: __MSC_AT = which stored file this page is (bridge.js: a new app with the same snapshot also opens again) */
+      body = body.pipeThrough(prependHead('<!DOCTYPE html>' + OPENING + '<script>window.__MSC_AT=' + (+cur.at || 0) + ';</script>' + (hasPh ? '<script>window.__MSC_PH=1;</script>' : '') + '\n'));
       return new Response(body, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } });
     }, function (e) { return toIndex(String(e && e.message || e)); });
   });

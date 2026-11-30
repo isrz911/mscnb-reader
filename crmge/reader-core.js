@@ -144,6 +144,15 @@
     return c;
   }
 
+  /* r24: the name of a data file by its content, as upload_data.py makes the ETag (first 20 hex digits of SHA-256) */
+  function datTag(buf) {
+    return crypto.subtle.digest('SHA-256', buf).then(function (d) {
+      var u = new Uint8Array(d), s = '';
+      for (var i = 0; i < 10; i++) s += (u[i] < 16 ? '0' : '') + u[i].toString(16);
+      return s;
+    });
+  }
+
   /* data from a file the person picked (manual mode, or an extra file in automatic mode) */
   function importFile(buf, cfg, meta) {
     return inspect(buf, cfg.k).then(function (s) {
@@ -194,24 +203,28 @@
     var src = new URL(cfg.src, base), same = src.origin === new URL(base).origin;
     /* opt.allowed: the page's own view of the network (a worker may not see it); either "no" means only a look */
     var probe = !(opt && opt.manual) && (!autoAllowed() || (opt && opt.allowed === false));
-    if (same && !cfg.st) return tokenOf(cfg.k).then(function (tok) {
-      var h = { 'X-Reader-Token': tok }, cond = cur && cur.src === src.href;
-      if (cond && cur.etag) h['If-None-Match'] = cur.etag;
+    /* r24 (29.11.2026): "the same" is decided by the FILE, not by its snapshot: a new app with the data of before has
+       the same X-Batch, and until r23 a reader never took it (c57 of 27.11 20:30) but kept its ETag as if it had. The
+       stored file is named by its own bytes, so such readers repair themselves. cur.tag = ETag the stored bytes came
+       with: if a host ever names files in another way, a file is still downloaded once, not at every check. */
+    if (same && !cfg.st) return Promise.all([tokenOf(cfg.k), cur && cur.dat ? datTag(cur.dat) : '']).then(function (a) {
+      var h = { 'X-Reader-Token': a[0] }, mine = a[1] ? '"' + a[1] + '"' : '';
+      if (mine) h['If-None-Match'] = cur.tag || mine;
       return fetch(src, { method: probe ? 'HEAD' : 'GET', cache: 'no-store', headers: h, credentials: 'same-origin' }).then(function (r) {
         if (r.status === 304) return { status: 'same', batch: cur.batch, lm: cur.lm };
         if (!r.ok) throw new Error('data HTTP ' + r.status);
         var etag = r.headers.get('ETag') || '', lastmod = r.headers.get('Last-Modified') || '';
         var hb = r.headers.get('X-Batch') || '', hl = r.headers.get('X-LM') || '', hs = +(r.headers.get('X-Size') || 0);
-        if (cur && hb && hb === cur.batch) {                 // same snapshot under a new address: nothing to download
+        var et = etag.replace(/^W\//, '');
+        if (mine && et && (et === mine || et === String(cur.tag || '').replace(/^W\//, ''))) {   // this very file is here
           if (!probe) r.body && r.body.cancel && r.body.cancel().catch(function () {});
-          cur.etag = etag; cur.lastmod = lastmod; cur.src = src.href;
-          return put('cur', cur).then(function () { return { status: 'same', batch: cur.batch, lm: cur.lm }; });
+          return { status: 'same', batch: cur.batch, lm: cur.lm };
         }
         if (probe) return { status: 'pending', batch: hb, lm: hl, size: hs };
         return readBody(r, +(r.headers.get('Content-Length') || 0) || hs).then(function (buf) {
           return inspect(buf, cfg.k).then(function (st) {
             var rec = { dat: buf, batch: st.batch, lm: st.lm, size: buf.byteLength, at: Date.now(), from: 'net',
-                        etag: etag, lastmod: lastmod, src: src.href };
+                        etag: etag, lastmod: lastmod, src: src.href, tag: etag };
             return put('cur', rec).then(function () { return { status: 'new', batch: st.batch, lm: st.lm }; });
           });
         });
@@ -259,11 +272,15 @@
       return put('last', { at: Date.now(), status: 'err', err: String(e && e.message || e) }).then(function () { return null; });
     });
   }
+  /* what waits for a tap: another snapshot, or (r24) another file of the same snapshot seen after the stored one came */
+  function pendOf(last, cur) {
+    return last && last.status === 'pending' && last.pend && (!cur || last.pend.batch !== cur.batch || last.at > (cur.at || 0)) ? last.pend : null;
+  }
   /* what is stored, without the data itself */
   function stateOf(ver) {
     return Promise.all([get('cfg'), get('cur'), get('last'), get('seen'), phState()]).then(function (a) {
       var cfg = a[0] || {}, cur = a[1] || {}, last = a[2] || {}, seen = a[3] || 0, ph = a[4];
-      var pend = last.status === 'pending' && last.pend && last.pend.batch !== cur.batch ? last.pend : null;
+      var pend = pendOf(last, cur);
       var age = cur.batch ? ageHours(cur) : -1;
       /* r18: not up to date? automatic mode: the source was not reached since new data may have come (the chain runs on
          working days at 08..20 every 2 hours; with the upload a new file is there about 90 minutes later); manual mode:
@@ -436,7 +453,7 @@
   }
 
   G.MSCR = { SCOPE: SCOPE, lmTime: lmTime, ageHours: ageHours, unpackGz: unpackGz, gunzip: gunzip, inspect: inspect, parseStampJs: parseStampJs, parseLink: parseLink,
-             importFile: importFile, checkSource: checkSource, checkAndRecord: checkAndRecord, stateOf: stateOf,
+             importFile: importFile, datTag: datTag, pendOf: pendOf, checkSource: checkSource, checkAndRecord: checkAndRecord, stateOf: stateOf,
              tokenOf: tokenOf, autoAllowed: autoAllowed, netType: netType, lastSlot: lastSlot,
              PHC: PHC, phSync: phSync, phPhoto: phPhoto, phPackOf: phPackOf, phState: phState,
              get: get, put: put, del: del };

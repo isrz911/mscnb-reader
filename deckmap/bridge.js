@@ -45,7 +45,7 @@
     var t = document.getElementById('crm-snap').firstChild.nodeValue.slice(0, 4000);
     var m = /"batch":"([^"]*)"/.exec(t); shown = m ? m[1] : '';
   } catch (e) { shown = ''; }
-  var latest = shown, lastInput = Date.now();
+  var latest = shown, shownAt = window.__MSC_AT || 0, latestAt = shownAt, lastInput = Date.now();
   ['pointerdown', 'keydown', 'wheel', 'touchstart'].forEach(function (ev) {
     window.addEventListener(ev, function () { lastInput = Date.now(); }, { capture: true, passive: true });
   });
@@ -63,11 +63,13 @@
   }
   function poll(look) {
     return fetch('state.json?net=' + (netAllowed() ? 1 : 0) + (look && mode === 'auto' ? '&check=1' : ''), { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (s) {
-      mode = s.mode; if (s.batch) latest = s.batch; return s;
+      mode = s.mode; if (s.batch) { latest = s.batch; latestAt = s.at; } return s;
     }).catch(function () { return null; });
   }
   /* new data, or (r20) photos that came after this page built its sheets: the page opens again when nobody uses it */
-  function newer() { return phReload || !!(shown && latest && latest !== shown); }
+  /* r24: or another file of the same snapshot (a new app): told by the time the stored file came */
+  function otherFile(at) { return !!(shownAt && at && at !== shownAt); }
+  function newer() { return phReload || !!(shown && latest && latest !== shown) || otherFile(latestAt); }
   function applyIfIdle() { if (newer() && Date.now() - lastInput > 60000) location.reload(); }
   document.addEventListener('visibilitychange', function () {
     if (document.hidden && newer()) location.reload();
@@ -184,7 +186,7 @@
     busy = true; dataProg = '\u2026'; render();
     fetch('state.json?now=1&net=' + (netAllowed() ? 1 : 0), { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (n) {
       busy = false; dataProg = '';
-      if (n && n.batch && n.batch !== shown) { location.reload(); return; }
+      if (n && n.batch && (n.batch !== shown || otherFile(n.at))) { location.reload(); return; }
       var err = n && n.last && n.last.status === 'err';
       S = n || S; staleBar(n);
       say(err ? 'err' : 'ok', err ? (IT ? 'Nessuna connessione' : 'No connection') : '\u2713 ' + (IT ? 'Aggiornati' : 'Up to date'), 3000);

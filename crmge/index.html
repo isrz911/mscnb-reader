@@ -248,7 +248,7 @@
     return Promise.all([MSCR.get('cfg'), MSCR.get('cur'), MSCR.get('last')]).then(function (a) {
       cfg = a[0] || null; cur = a[1] || null;
       var l = a[2];
-      pend = l && l.status === 'pending' && l.pend && (!cur || l.pend.batch !== cur.batch) ? l.pend : null;
+      pend = MSCR.pendOf(l, cur);
     });
   }
 
@@ -396,7 +396,9 @@
     file.arrayBuffer().then(function (buf) {
       return MSCR.inspect(buf, cfg.k).then(function (s) {
         /* the newest file is the one: an older download picked by mistake does not replace newer data */
-        if (cur && cur.batch && s.batch === cur.batch) return { same: s };
+        if (cur && cur.batch && s.batch === cur.batch) return Promise.all([MSCR.datTag(buf), MSCR.datTag(cur.dat)]).then(function (t) {
+          return t[0] === t[1] ? { same: s } : MSCR.importFile(buf, cfg).then(function (rec) { return { rec: rec }; });   // r24: same data, another app
+        });
         if (cur && MSCR.lmTime(cur.lm) && MSCR.lmTime(s.lm) && MSCR.lmTime(s.lm) < MSCR.lmTime(cur.lm)) return { older: s };
         return MSCR.importFile(buf, cfg).then(function (rec) { return { rec: rec }; });
       });
