@@ -189,7 +189,7 @@
       if (n && n.batch && (n.batch !== shown || otherFile(n.at))) { location.reload(); return; }
       var err = n && n.last && n.last.status === 'err';
       S = n || S; staleBar(n);
-      say(err ? 'err' : 'ok', err ? (IT ? 'Nessuna connessione' : 'No connection') : '\u2713 ' + (IT ? 'Aggiornati' : 'Up to date'), 3000);
+      say(err ? 'err' : 'ok', err ? (IT ? 'Nessuna connessione' : 'No connection') : '\u2713 ' + (IT ? 'Nessun dato pi\u00f9 recente' : 'No newer data yet'), 3000);
     }).catch(function () { busy = false; dataProg = ''; say('err', IT ? 'Nessuna connessione' : 'No connection', 3000); });
   }
   function photosNow() {
