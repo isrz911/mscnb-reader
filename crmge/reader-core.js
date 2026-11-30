@@ -337,11 +337,16 @@
       return fetch(src, { method: opt && opt.head ? 'HEAD' : 'GET', cache: 'no-store', headers: h, credentials: 'same-origin' });
     });
   }
-  var phRunning = null;
+  var phRunning = null, phManual = false;
   /* one photo update: list, then the missing or changed packs (or, with opt.only, just that pack). Result
      {status: 'none'|'same'|'new'|'pending'|'err', have, total, haveBytes, bytes, err}; never throws. */
   function phSync(base, opt) {
-    if (phRunning && !(opt && opt.only)) return phRunning;
+    /* r26: a tap during a look in the background waits for it and then runs itself (until r25 it got the result of that
+       look: on mobile data "pending", nothing was downloaded and the badge stayed at its "..."; found by the reader session) */
+    if (phRunning && !(opt && opt.only)) return opt && opt.manual && !phManual ? phRunning.then(function () { return phSync(base, opt); }) : phRunning;
+    /* r26: a look in the background that did not reach the list (no network) is not a photo error: nothing is said. An
+       error is shown when the person asked (a tap, a photo being looked at) or a download that had begun broke off. */
+    var told = !!(opt && (opt.manual || opt.only));
     var run = Promise.all([get('cfg'), get('phlist'), get('phpacks')]).then(function (a) {
       var cfg = a[0], list = a[1], local = a[2] || {};
       if (!cfg || !cfg.src || cfg.st) return { status: 'none' };
@@ -367,6 +372,7 @@
           }));
           todo.forEach(function (n, i) {
             step = step.then(function () {
+              told = true;
               return phFetch(base, cfg, n).then(function (r) {
                 if (!r.ok) throw new Error('photo pack HTTP ' + r.status);
                 var size = l.packs[n].size;
@@ -395,13 +401,14 @@
         });
       });
     }).then(function (r) {
+      if (BC && opt && opt.manual && r.status !== 'new') BC.postMessage({ t: 'phprog', done: true, none: r.status === 'none', got: r.haveBytes || 0, bytes: r.bytes || 0 });
       if (BC) BC.postMessage({ t: 'phstate', status: r.status });          // the pages show the photo state at once
       return r;
     }, function (e) {
-      if (BC) BC.postMessage({ t: 'phprog', done: true, err: String(e && e.message || e) });
+      if (BC && told) BC.postMessage({ t: 'phprog', done: true, err: String(e && e.message || e) });
       return { status: 'err', err: String(e && e.message || e) };
     });
-    if (!(opt && opt.only)) { phRunning = run; run.then(function () { phRunning = null; }); }
+    if (!(opt && opt.only)) { phRunning = run; phManual = !!(opt && opt.manual); run.then(function () { phRunning = null; }); }
     return run;
   }
   /* body of a pack with progress over all photos ("got" counts the packs already here) */

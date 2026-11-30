@@ -11,7 +11,7 @@
    - state.json: what is stored, for bridge.js. */
 importScripts('reader-core.js');
 
-var VER = 'r25';
+var VER = 'r26';
 var PREFIX = 'msc-reader:' + MSCR.SCOPE + ':';
 var SHELL = PREFIX + VER;
 var FILES = ['./', 'reader-core.js', 'bridge.js', 'reader.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
@@ -72,6 +72,42 @@ var OPENING = '<style>html.mscr-wait body::before{content:var(--mscr-msg,"");pos
   'addEventListener("error",function(e){if(!err&&e&&e.message){err=String(e.message).slice(0,160)+(e.lineno?" ("+e.lineno+")":"");show();}});' +
   'function done(){clearInterval(iv);d.classList.remove("mscr-wait");}' +
   'addEventListener("load",done);addEventListener("DOMContentLoaded",function(){setTimeout(done,5000);});})();</script>';
+/* r26 (30.11.2026, the user's yes): the filters stay when new data is applied by itself, as in Live build 2 (OfflineApp.cs,
+   PageJs). Runs in the page before its own scripts. The page hands its state to window.__DM when __DM_DEV is set (the end
+   of its init); ST.sel and ST.search (maps, PROJECT HEALTH, CABINS) are kept in sessionStorage over a reload and put back
+   before the page first draws. The page keeps the rest itself: sheet, hull, deck, zoom, the filters of Deep Mode and
+   Defects LOG. Only over a reload within this visit: an app opened again starts fresh, as before. */
+function keepView() {
+  if (window.top !== window) return;
+  var K = 'msc-reader:view:' + new URL('./', location.href).pathname, arr = function (x) { return Object.prototype.toString.call(x) === '[object Array]'; };
+  window.__DM_DEV = 1;
+  window.__mscSave = function () {
+    try {
+      var s = window.__DM && window.__DM.ST;
+      if (s) sessionStorage.setItem(K, JSON.stringify({ app: s.app, hull: s.hull, sel: s.sel, search: s.search }));
+    } catch (x) {}
+  };
+  try {
+    var dm;
+    Object.defineProperty(window, '__DM', { configurable: true, enumerable: true, get: function () { return dm; }, set: function (v) {
+      var first = !dm;
+      dm = v;
+      if (!first) return;
+      try {
+        var o = JSON.parse(sessionStorage.getItem(K) || 'null');
+        sessionStorage.removeItem(K);
+        if (!o || !v || !v.ST || o.app !== v.ST.app || o.hull !== v.ST.hull) return;
+        for (var k in o.sel) if (Object.prototype.hasOwnProperty.call(v.ST.sel, k) && arr(o.sel[k])) v.ST.sel[k] = o.sel[k];
+        if (typeof o.search === 'string') {
+          v.ST.search = o.search;
+          var i = document.querySelector('.dm-card[data-dim="search"] .dm-search input');   // Live leaves the field empty
+          if (i) i.value = o.search;
+        }
+      } catch (x) {}
+    } });
+  } catch (x) {}
+  document.addEventListener('click', function (e) { if (e.target && e.target.id === 'dm-new') window.__mscSave(); }, true);   // the page's own "Tap to reload"
+}
 function appendTail(text) {
   var tail = new TextEncoder().encode(text);
   return new TransformStream({ flush: function (ctl) { ctl.enqueue(tail); } });
@@ -120,7 +156,8 @@ function serveApp() {
          window.__MSC_PH); an own doctype first keeps standards mode, the page's doctype later is ignored */
       var body = MSCR.gunzip(gz).pipeThrough(appendTail('\n<script src="bridge.js"></script>\n'));
       /* r24: __MSC_AT = which stored file this page is (bridge.js: a new app with the same snapshot also opens again) */
-      body = body.pipeThrough(prependHead('<!DOCTYPE html>' + OPENING + '<script>window.__MSC_AT=' + (+cur.at || 0) + ';</script>' + (hasPh ? '<script>window.__MSC_PH=1;</script>' : '') + '\n'));
+      body = body.pipeThrough(prependHead('<!DOCTYPE html>' + OPENING + '<script>window.__MSC_AT=' + (+cur.at || 0) + ';</script>' + (hasPh ? '<script>window.__MSC_PH=1;</script>' : '') +
+        '<script>(' + keepView.toString() + ')();</script>\n'));
       return new Response(body, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } });
     }, function (e) { return toIndex(String(e && e.message || e)); });
   });

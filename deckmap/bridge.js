@@ -2,22 +2,24 @@
    1. Manual mode (the person loads the data file): a small button "⇅ <age>" to the reader page, where the data is updated.
    2. Automatic mode: new data is applied by itself when nobody is using the page, as in Live build 2: the page went to
       the background (other app, screen off), or 60 s without touch, mouse or keys. The page's own "New data ... Tap to
-      reload" still works at once. Sheet, hull and deck the page remembers itself; other filters start fresh (Live keeps
-      them through window.__DM_DEV, not done here yet). */
+      reload" still works at once. Sheet, hull and deck the page remembers itself; r26: the other filters stay too (sw.js,
+      keepView(): saved before the reload, put back before the page draws). */
 (function () {
   'use strict';
   var IT = /^it\b/i.test(navigator.language || '');
+  function again() { try { if (window.__mscSave) window.__mscSave(); } catch (e) {} location.reload(); }
   /* r20: did the page know at its start that photos are here (the worker sets the flag before the page's scripts)? */
   var PH_AT_LOAD = !!window.__MSC_PH, phReload = false;
 
   /* 3. (r16) The data page is the one people see, so they put it on the Home Screen from here. Its own head has another
      name and no icon of ours (seen on an iPhone 27.11: an empty icon, "MSC CRM GE"). So the reader's icon and short name
      replace them here; Safari and Chrome read them at the moment of adding. Off iPhone also the reader's manifest, so
-     that "Install app" in Chrome makes the same app as the Install button on the reader page. */
+     that "Install app" in Chrome makes the same app as the Install button on the reader page. r26: Safari on a Mac as on
+     an iPhone: "Add to Dock" makes a web app with storage of its own, so the address must carry the link. */
   (function () {
     var h = document.head || document.getElementsByTagName('head')[0];
     if (!h) return;
-    var ua = navigator.userAgent, ios = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+    var ua = navigator.userAgent, ios = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && (navigator.maxTouchPoints > 1 || (/Version\/\d+.*Safari/.test(ua) && !/Chrome|Chromium|Edg|Firefox/.test(ua))));
     Array.prototype.slice.call(h.querySelectorAll('link[rel~="icon"],link[rel="apple-touch-icon"],link[rel="apple-touch-icon-precomposed"],' +
       'link[rel="manifest"],meta[name="apple-mobile-web-app-title"],meta[name="application-name"]')).forEach(function (n) { n.parentNode.removeChild(n); });
     function add(tag, attrs) {
@@ -70,16 +72,16 @@
   /* r24: or another file of the same snapshot (a new app): told by the time the stored file came */
   function otherFile(at) { return !!(shownAt && at && at !== shownAt); }
   function newer() { return phReload || !!(shown && latest && latest !== shown) || otherFile(latestAt); }
-  function applyIfIdle() { if (newer() && Date.now() - lastInput > 60000) location.reload(); }
+  function applyIfIdle() { if (newer() && Date.now() - lastInput > 60000) again(); }
   document.addEventListener('visibilitychange', function () {
-    if (document.hidden && newer()) location.reload();
+    if (document.hidden && newer()) again();
     else if (!document.hidden) poll(true).then(applyIfIdle);
   });
   window.addEventListener('online', function () { setTimeout(function () { poll(true).then(applyIfIdle); }, 3000); });
   if (navigator.connection && navigator.connection.addEventListener)        // r17: Wi-Fi again -> look at once
     navigator.connection.addEventListener('change', function () { if (netAllowed()) setTimeout(function () { poll(true).then(applyIfIdle); }, 3000); });
   setInterval(function () {
-    poll().then(function () { if (newer() && (document.hidden || Date.now() - lastInput > 60000)) location.reload(); });
+    poll().then(function () { if (newer() && (document.hidden || Date.now() - lastInput > 60000)) again(); });
   }, 30000);
 
   function ageText(h) { return h < 0 ? '' : h < 1 ? '<1 h' : h < 48 ? Math.floor(h) + ' h' : Math.floor(h / 24) + (IT ? ' g' : ' d'); }
@@ -112,7 +114,22 @@
     '@media (orientation:portrait),(min-height:601px){html.mscr .dm-mob #dm-logo{max-width:calc(100vw - 285px - var(--sal) - var(--sar))!important}' +
     'html.mscr .dm-hf.dm-mob #dm-off{right:calc(10px + var(--sar))!important;left:auto!important}' +
     'html.mscr .dm-hf.dm-mob #dm-logo{max-width:calc(100vw - 195px - var(--sal) - var(--sar))!important}}' +
-    /* wide screens (tablet sideways, computer): in the navy header at the right, not over the legend at the bottom left */
+    /* wide screens (tablet sideways, computer). r26 (user 30.11.2026, variant A of the mock-up: the badge at the right covered
+       SEARCH and there were two labels with the same time): the page's own box under the logo (#dm-st) is the one label,
+       the badge is not shown. A page without that box (before c24) keeps the badge in the header at the right */
+    'html.mscr-st .dm-desk #dm-off{display:none!important}' +
+    'html.mscr-st .dm-desk #dm-st{top:calc(47px*var(--k))!important;height:calc(22px*var(--k))!important;padding:0 calc(9px*var(--k))!important;gap:calc(7px*var(--k))!important;' +
+    'max-width:calc(230px*var(--k));border-color:rgba(255,255,255,.35)!important;color:#fff!important;font:600 calc(12px*var(--k))/1 "Segoe UI",system-ui,-apple-system,sans-serif!important;cursor:pointer!important}' +
+    'html.mscr-st .dm-desk #dm-st span{overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}' +
+    'html.mscr-st .dm-desk #dm-st i{width:calc(9px*var(--k))!important;height:calc(9px*var(--k))!important;background:#22C55E!important;animation:none!important}' +
+    'html.mscr-st .dm-desk #dm-st em{font-style:normal;flex:none;opacity:.9;border-left:1px solid rgba(255,255,255,.3);padding-left:calc(7px*var(--k))}' +
+    'html.mscr-st[data-ms="busy"] .dm-desk #dm-st i{background:#EAB308!important;animation:mscrPu 1s infinite!important}' +
+    'html.mscr-st[data-ms="err"] .dm-desk #dm-st i{background:#ef4444!important}' +
+    'html.mscr-st[data-ms="new"] .dm-desk #dm-st{background:#22C55E!important;border-color:#22C55E!important;color:#052e14!important}' +
+    'html.mscr-st[data-ms="stale"] .dm-desk #dm-st{background:#EAB308!important;border-color:#EAB308!important;color:#1f1400!important}' +
+    'html.mscr-st[data-ms="new"] .dm-desk #dm-st i{background:#052e14!important}html.mscr-st[data-ms="stale"] .dm-desk #dm-st i{background:#1f1400!important}' +
+    'html.mscr-st[data-ms="new"] .dm-desk #dm-st em,html.mscr-st[data-ms="stale"] .dm-desk #dm-st em{border-left-color:rgba(0,0,0,.35)}' +
+    '@keyframes mscrPu{50%{opacity:.3}}@media (prefers-reduced-motion:reduce){html.mscr-st .dm-desk #dm-st i{animation:none!important}}' +
     'html.mscr .dm-desk #dm-off{position:fixed!important;top:14px!important;right:16px!important;left:auto!important;bottom:auto!important;' +
     'transform:none!important;font-size:14px!important;padding:8px 14px!important}' +
     'html.mscr[data-ms="ok"] #dm-off,html.mscr[data-ms="new"] #dm-off{background:#22C55E!important;color:#052e14!important}' +
@@ -149,6 +166,39 @@
     if (e.textContent !== text) e.textContent = text;
     e.title = title || '';
     e.setAttribute('aria-label', title || text);
+    box(text, title);
+  }
+  /* r26: the same label in the box under the logo on wide screens: dot (colour by state), words, the sign at the end */
+  var BOX = null, boxHtml = '', boxTitle = '';
+  function box(text, title) {
+    var b = document.getElementById('dm-st');
+    document.documentElement.classList.toggle('mscr-st', !!b);
+    barPos();
+    if (!b) return;
+    var m = /^(\u21c5|\u21e3|\u2713|\u26a0|\ud83d\udcf7)\s*(.*)$/.exec(text) || ['', '', text], s = m[1], w = m[2];
+    if (/^\d\d\.\d\d \d\d:\d\d$/.test(w)) w = (IT ? 'Dati ' : 'Data ') + w;
+    else if (s === '\u21e3' && w === '\u2026') w = IT ? 'Cerco nuovi dati\u2026' : 'Looking for new data\u2026';
+    else if (s === '\ud83d\udcf7') {
+      s = '\u21e3';
+      if (w === '\u2713') { s = w; w = IT ? 'Foto scaricate' : 'Photos downloaded'; }
+      else if (w === '\u2026') w = IT ? 'Cerco le foto\u2026' : 'Looking for photos\u2026';
+      else if (/^\u21e3 /.test(w)) w = (IT ? 'Foto \u00b7 ' : 'Photos \u00b7 ') + w.slice(2);
+      else if (/^\d/.test(w)) w = (IT ? 'Foto ' : 'Photos ') + w;
+      else s = '\u2715';                                           // "Photos: error"
+    }
+    if (!s) s = '\u2715';                                          // "No connection"
+    if (b !== BOX) {
+      BOX = b; boxHtml = '';
+      b.addEventListener('click', function (ev) { ev.stopImmediatePropagation(); ev.preventDefault(); hbTap(); }, true);
+      b.setAttribute('role', 'button');
+      /* the page writes its own words here ("File copy ..."): ours stay */
+      try { new MutationObserver(function () { if (boxHtml && b.innerHTML !== boxHtml) { b.innerHTML = boxHtml; b.title = boxTitle; } }).observe(b, { childList: true, characterData: true, subtree: true }); } catch (x) {}
+    }
+    boxTitle = title || '';
+    b.title = boxTitle;
+    b.setAttribute('aria-label', title || text);
+    var html = '<i></i><span>' + w.replace(/[&<>]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]; }) + '</span><em>' + s + '</em>';
+    if (b.innerHTML !== html) { b.innerHTML = html; boxHtml = b.innerHTML; }
   }
   function phWaiting(s) {                          // photos missing and they do not come by themselves here
     var p = s && s.ph;
@@ -186,7 +236,7 @@
     busy = true; dataProg = '\u2026'; render();
     fetch('state.json?now=1&net=' + (netAllowed() ? 1 : 0), { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (n) {
       busy = false; dataProg = '';
-      if (n && n.batch && (n.batch !== shown || otherFile(n.at))) { location.reload(); return; }
+      if (n && n.batch && (n.batch !== shown || otherFile(n.at))) { again(); return; }
       var err = n && n.last && n.last.status === 'err';
       S = n || S; staleBar(n);
       say(err ? 'err' : 'ok', err ? (IT ? 'Nessuna connessione' : 'No connection') : '\u2713 ' + (IT ? 'Nessun dato pi\u00f9 recente' : 'No newer data yet'), 3000);
@@ -226,6 +276,7 @@
   function phProg(m) {
     if (m.done) {
       phBusy = false; phText = '';
+      if (m.none) { phInSheet(null); poll(); return; }           // r26: a tap, but there are no photos on the server (any more)
       phInSheet(m.err ? null : '\ud83d\udcf7 ' + (IT ? 'Foto scaricate' : 'Photos downloaded') + (phReload ? (IT ? ': si vedono alla prossima apertura' : ': they show at the next opening') : ''));
       setTimeout(function () { phInSheet(null); }, 8000);
       say(m.err ? 'err' : 'ok', m.err ? '\ud83d\udcf7 ' + (IT ? 'Foto: errore' : 'Photos: error') : '\ud83d\udcf7 \u2713', 3000);
@@ -277,7 +328,21 @@
             : 'The data may be out of date: data of ' + lm + ', last checked ' + when(s.seen) + '. Connect to the internet or tap \u26a0 at the top.')
       : (IT ? 'Dati del ' + lm + ': più di un giorno fa. Tocca \u26a0 in alto per aggiornare.'
             : 'Data of ' + lm + ': more than a day old. Tap \u26a0 at the top to update.');
+    barPos();
   }
+
+  /* r26: on wide screens the reminder goes under the strip with the sheet name, it would cover the box (the page's --k is
+     known only inside its stage, so the place is measured) */
+  function barPos() {
+    if (!bar) return;
+    var s = document.querySelector('.dm-desk #dm-strip'), b = document.getElementById('dm-st'), st = bar.style;
+    var desk = !!(s && b && s.offsetHeight && b.offsetWidth);
+    st.top = desk ? Math.round(s.getBoundingClientRect().bottom + 5) + 'px' : 'calc(60px + env(safe-area-inset-top))';
+    st.left = desk ? Math.round(b.getBoundingClientRect().left) + 'px' : '8px';
+    st.right = desk ? 'auto' : '8px';
+    st.maxWidth = desk ? '780px' : '';
+  }
+  window.addEventListener('resize', function () { setTimeout(barPos, 300); });
 
   var poll0 = poll;
   poll = function (look) {

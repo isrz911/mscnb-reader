@@ -16,6 +16,7 @@
 (function () {
   var ua = navigator.userAgent;
   if (/iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) return;
+  if (/Macintosh/.test(ua) && /Version\/\d+.*Safari/.test(ua) && !/Chrome|Chromium|Edg|Firefox/.test(ua)) return;   // r26: "Add to Dock" of Safari on a Mac, too
   var m = document.createElement('link'); m.rel = 'manifest'; m.href = 'reader.webmanifest';
   document.head.appendChild(m);
 })();
