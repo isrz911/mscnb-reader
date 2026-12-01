@@ -42,6 +42,7 @@
   .row { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 10px; padding: 7px 0; border-bottom: 1px solid var(--line); font-size: 14px; overflow-wrap: anywhere; }
   input, textarea { width: 100%; padding: 11px 12px; border: 1px solid #c9c5bb; border-radius: 8px; font: inherit; font-size: 16px; margin: 4px 0 10px; } label { display: block; font-size: 14px; color: var(--mut); }
   ol.steps { margin: 6px 0 0; padding-left: 22px; } ol.steps li { margin: 4px 0; }
+  input.pin { width: 140px; letter-spacing: .3em; -webkit-text-security: disc; } .ask label { color: inherit; margin-top: 8px; }
   .ask { background: #fff4d6; color: #4a3500; border-radius: 8px; padding: 12px 14px; margin-top: 10px; }
   .qr { display: block; width: min(340px, 100%); background: #fff; margin: 8px 0; } .qr path { fill: #000; } .big { font-size: 34px; font-weight: 700; letter-spacing: .1em; margin: 6px 0; font-variant-numeric: tabular-nums; }
   #msg { padding: 10px 16px; background: #fff4d6; color: #4a3500; } .hide { display: none !important; }
@@ -55,7 +56,7 @@
 (function () {
   'use strict';
   var S = crypto.subtle, TE = new TextEncoder(), $ = function (id) { return document.getElementById(id); };
-  var ME = null, D = null, TAB = 'req', KEYS = {}, PICK = '', INV = null, PBUSY = false, ED = { crmge: 'CRM MSC GE', deckmap: 'MSC Deck Map' };
+  var ME = null, D = null, TAB = 'req', KEYS = {}, PICK = '', INV = null, PBUSY = false, STEPS = false, ED = { crmge: 'CRM MSC GE', deckmap: 'MSC Deck Map' };
   function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; }
   function add(p) { for (var i = 1; i < arguments.length; i++) if (arguments[i]) p.appendChild(arguments[i]); return p; }
   function b64u(buf) { var u = new Uint8Array(buf), s = ''; for (var i = 0; i < u.length; i++) s += String.fromCharCode(u[i]); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
@@ -89,7 +90,7 @@
     return sha(raw).then(function (h) { return S.sign({ name: 'ECDSA', hash: 'SHA-256' }, m.sg, TE.encode('admin|' + op + '|' + time + '|' + h)); }).then(function (sig) {
       return fetch('/gate/admin/' + op, { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json', 'X-Adm': m.id || '', 'X-Time': String(time), 'X-Sig': b64u(sig) }, body: raw });
     }).then(function (r) { return r.json().catch(function () { throw new Error('HTTP ' + r.status); }); }).then(function (j) {
-      if (j.st !== 'ok') { var e = new Error(j.st === 'time' ? 'the clock of this device is wrong' : j.st === 'no' ? 'this browser is not set up as the owner’s' : j.st === 'late' ? 'this code is used or older than 10 minutes: make a new one on the panel that works' : 'refused (' + j.st + ')'); e.st = j.st; throw e; }
+      if (j.st !== 'ok') { var e = new Error(j.st === 'time' ? 'the clock of this device is wrong' : j.st === 'no' ? 'this browser is not set up as the owner’s' : j.st === 'pin' ? 'wrong PIN: nothing was changed' : j.st === 'pinlock' ? 'too many wrong PINs: wait 15 minutes' : j.st === 'late' ? 'this code is used or older than 10 minutes: make a new one on the panel that works' : 'refused (' + j.st + ')'); e.st = j.st; throw e; }
       return j;
     });
   }
@@ -127,14 +128,14 @@
     var sec = b64u(crypto.getRandomValues(new Uint8Array(16))), iv = crypto.getRandomValues(new Uint8Array(12));
     return Promise.all([addId(sec), autoKey(sec, 'encrypt').then(function (k) { return S.encrypt({ name: 'AES-GCM', iv: iv }, k, TE.encode(JSON.stringify(KEYS))); })])
       .then(function (a) { return call('invite', { id: a[0], iv: b64u(iv), wrap: b64u(a[1]) }); })
-      .then(function () { history.replaceState(null, '', location.pathname + '#add=' + sec); appSteps(); });
+      .then(function () { location.href = location.pathname + '?app=' + Date.now() + '#add=' + sec; });      // really loaded: the icon takes the address of the page as it was opened
   }
   function steps(list) { var o = el('ol', 'steps'); list.forEach(function (x) { o.appendChild(el('li', '', x)); }); return add(el('div', 'c'), o); }
   function appSteps() {
-    var m = $('main'), b = el('button', 'x', 'Not now'); m.textContent = ''; $('nav').textContent = ''; say('');
-    b.onclick = function () { history.replaceState(null, '', location.pathname); if (ME) load(); else setup(); };
+    var m = $('main'), b = el('button', 'x', 'Not now'); STEPS = true; m.textContent = ''; $('nav').textContent = ''; say('');
+    b.onclick = function () { STEPS = false; history.replaceState(null, '', location.pathname); if (ME) load(); else setup(); };
     add(m, el('h2', '', 'Make MSC Access an app on this device'), steps(['Tap ☰ left of the address (or Share at the bottom).', 'Share → View More ⌄ → Add to Home Screen.', 'Leave “Open as Web App” ON (green), tap Add.', 'Open the new icon MSC Access. That is all.']),
-      el('p', 'm', 'Do it within 10 minutes. If there is an older MSC Access icon, delete it first.'), add(el('div', 'b'), b));
+      el('p', 'm', 'Do it within 10 minutes and leave this page open meanwhile. An older MSC Access icon can be deleted afterwards.'), add(el('div', 'b'), b));
   }
   function secOf(t) { var m = /^(?:.*#add=)?([A-Za-z0-9_-]{22})$/.exec(String(t || '').trim()); return m ? m[1] : ''; }
   function uaName() {
@@ -188,11 +189,12 @@
     s.setAttribute('viewBox', '0 0 45 45'); s.setAttribute('shape-rendering', 'crispEdges'); s.setAttribute('class', 'qr'); s.setAttribute('role', 'img'); s.setAttribute('aria-label', 'QR code for the new browser'); p.setAttribute('d', d); s.appendChild(p);
     return s;
   }
+  function pinField() { var i = el('input', 'pin'); i.type = 'text'; i.inputMode = 'numeric'; i.maxLength = 8; i.autocomplete = 'off'; i.name = 'msc-pin'; return i; }
   function two(n) { return (n < 10 ? '0' : '') + n; }
   function when(t) { if (!t) return 'never'; var d = new Date(t), n = new Date(), day = d.toDateString() === n.toDateString() ? 'today' : two(d.getDate()) + '.' + two(d.getMonth() + 1); return day + ' ' + two(d.getHours()) + ':' + two(d.getMinutes()); }
-  function btn(text, cls, fn, ask) {
+  function btn(text, cls, fn, ask, pin) {
     var b = el('button', 'x ' + (cls || ''), text);
-    function go() { b.disabled = true; say(''); Promise.resolve().then(fn).then(load).catch(function (e) { say(e.message, 'warn'); }).then(function () { b.disabled = false; }); }
+    function go(p) { b.disabled = true; say(''); Promise.resolve(p).then(fn).then(load).catch(function (e) { say(e.message, 'warn'); }).then(function () { b.disabled = false; }); }
     /* the question stands on the page itself: some browsers (a window inside an app) answer a pop-up with "no" without showing it */
     b.onclick = function () {
       var old = document.querySelector('.ask'), mine = old && old.from === b;
@@ -200,13 +202,14 @@
       if (!ask) return go();
       if (mine) return;
       var q = el('div', 'ask'), y = el('button', 'x ' + (cls === 'd' ? 'd' : 'p'), 'Yes, ' + text.charAt(0).toLowerCase() + text.slice(1)), n = el('button', 'x', 'No'), at = b.closest('.dev') || b.closest('.b') || b;
-      q.from = b; y.onclick = function () { q.remove(); go(); }; n.onclick = function () { q.remove(); };
-      add(q, el('div', '', ask), add(el('div', 'b'), y, n)); at.parentNode.insertBefore(q, at.nextSibling); q.scrollIntoView({ block: 'nearest' });
+      var i = pin && D.pin ? pinField() : null;
+      q.from = b; y.onclick = function () { if (i && !/^[0-9]{4,8}$/.test(i.value)) { i.focus(); return; } q.remove(); go(i ? i.value : undefined); }; n.onclick = function () { q.remove(); };
+      add(q, el('div', '', ask), i ? add(el('label', '', 'PIN'), i) : null, add(el('div', 'b'), y, n)); at.parentNode.insertBefore(q, at.nextSibling); q.scrollIntoView({ block: 'nearest' });
     };
     return b;
   }
   var EV = { code: 'asked for a code', proved: 'mailbox proved', nomail: 'asks for access', allow: 'access given', 'allow-again': 'device confirmed again', deny: 'refused', off: 'device closed', block: 'person closed', unblock: 'person opened again', expect: 'expected',
-    refused: 'refused', badcode: 'wrong code', mailerr: 'the e-mail could not be sent', data: 'took new data', open: 'opened', 'open-off': 'opened without network', dup: 'DEVICE KEY IN TWO PLACES', policy: 'rules changed', 'admin-new': 'owner’s browser added', 'admin-refused': 'owner’s page: refused', 'admin-invite': 'code for one more owner’s browser', 'admin-off': 'owner’s browser removed' };
+    refused: 'refused', badcode: 'wrong code', mailerr: 'the e-mail could not be sent', data: 'took new data', open: 'opened', 'open-off': 'opened without network', dup: 'DEVICE KEY IN TWO PLACES', policy: 'rules changed', 'admin-new': 'owner’s browser added', 'admin-refused': 'owner’s page: refused', 'admin-invite': 'code for one more owner’s browser', 'admin-off': 'owner’s browser removed', badpin: 'WRONG PIN', pin: 'PIN set or changed' };
   function devRow(x, btns) {
     var l = el('div'); add(l, el('div', '', x.ua || 'device'), el('div', 'm', x.num + '  ·  ' + ED[x.ed] + '  ·  ' + (x.st === 'ok' ? 'last look ' + when(x.seen) + (x.land ? ', ' + x.land : '') : x.st === 'dup' ? 'on hold: key in two places' : x.st === 'off' ? 'closed' : x.st === 'no' ? 'refused' : x.st)));
     return add(el('div', 'dev'), l, add.apply(null, [el('div', 'b')].concat(btns)));
@@ -224,11 +227,11 @@
           who && who.st === 'expect' ? el('div', 'ok', 'You expect this person') : null, has ? el('div', 'm', 'Also has access on: ' + has) : null, other ? el('div', 'warn', (D.policy.one ? 'Has access on another ' + (x.kind === 'm' ? 'mobile device' : 'computer') + ', it will be closed: ' : 'Has access on another device: ') + other.ua + ', ' + other.num + ', last look ' + when(other.seen)) : null);
         add(c, add(el('div', 'top'), l, el('div', 'num', x.num)), add(el('div', 'b'),
           btn(other && D.policy.one ? 'Allow, close the other' : 'Allow', 'p', function () { return wrap(x.ed, x.id, x.pube).then(function (w) { return call('allow', w); }); }, x.proof ? '' : 'Did ' + x.name + ' tell you the number ' + x.num + '? Anybody can type somebody else’s e-mail, only the number shows who it is.'),
-          btn('Refuse', 'd', function () { return call('deny', { did: x.id }); })));
+          btn('Refuse', 'd', function () { return call('deny', { did: x.id }); }, 'Refuse ' + x.name + '?')));
         m.appendChild(c);
       });
-      if (dup.length) { m.appendChild(el('h2', '', 'On hold: one key in two places')); dup.forEach(function (x) { m.appendChild(add(el('div', 'c'), el('b', '', x.name), el('div', 'm', x.mail), devRow(x, [btn('Confirm again', 'p', function () { return call('allow', { did: x.id }); }, 'Ask ' + x.name + ' first: is it the same device? A copy of it gets access again, too.'), btn('Close', 'd', function () { return call('off', { did: x.id }); })]))); }); }
-      if (code.length) { m.appendChild(el('h2', '', 'Got a code, not confirmed yet')); code.forEach(function (x) { m.appendChild(add(el('div', 'c'), el('b', '', x.name), el('div', 'm', x.mail), devRow(x, []))); }); }
+      if (dup.length) { m.appendChild(el('h2', '', 'On hold: one key in two places')); dup.forEach(function (x) { m.appendChild(add(el('div', 'c'), el('b', '', x.name), el('div', 'm', x.mail), devRow(x, [btn('Confirm again', 'p', function () { return call('allow', { did: x.id }); }, 'Ask ' + x.name + ' first: is it the same device? A copy of it gets access again, too.'), btn('Close', 'd', function (pin) { return call('off', { did: x.id, pin: pin }); }, 'Close this device? Its data is removed at its next look.', true)]))); }); }
+      if (code.length) { m.appendChild(el('h2', '', D.mail.set ? 'Got a code, not confirmed yet' : 'Begun, not sent')); code.forEach(function (x) { m.appendChild(add(el('div', 'c'), el('b', '', x.name), el('div', 'm', x.mail), devRow(x, [btn('Delete', 'd', function () { return call('deny', { did: x.id }); }, 'Delete this unfinished request of ' + x.name + '?')]))); }); }
       m.appendChild(el('h2', '', 'Expect a person'));
       var i = el('input'); i.type = 'email'; i.placeholder = 'name@company.com';
       add(m, add(el('label', '', 'This address may ask for access even if its domain is not in the list'), i), btn('Add', '', function () { return call('expect', { mail: i.value }); }));
@@ -237,8 +240,8 @@
       D.people.forEach(function (p) {
         var dv = D.devices.filter(function (x) { return x.mail === p.mail && ['ok', 'dup', 'off'].indexOf(x.st) >= 0; }), c = el('div', 'c');
         add(c, add(el('div', 'top'), add(el('div'), el('b', '', p.name || p.mail), el('div', 'm', p.mail)), el('div', p.st === 'ok' ? 'ok' : p.st === 'blocked' ? 'err' : 'm', p.st === 'ok' ? 'has access' : p.st === 'blocked' ? 'closed' : 'expected')));
-        dv.forEach(function (x) { c.appendChild(devRow(x, x.st === 'ok' ? [btn('Close', 'd', function () { return call('off', { did: x.id }); }, 'Close this device of ' + p.name + '? Its data is removed at its next look.')] : [])); });
-        add(c, add(el('div', 'b'), p.st === 'ok' || p.st === 'expect' ? btn('Close the person', 'd', function () { return call('block', { mail: p.mail }); }, 'Close access of ' + (p.name || p.mail) + ' on all devices?') : btn('Open again', '', function () { return call('unblock', { mail: p.mail }); }),
+        dv.forEach(function (x) { c.appendChild(devRow(x, x.st === 'ok' ? [btn('Close', 'd', function (pin) { return call('off', { did: x.id, pin: pin }); }, 'Close this device of ' + p.name + '? Its data is removed at its next look.', true)] : [])); });
+        add(c, add(el('div', 'b'), p.st === 'ok' || p.st === 'expect' ? btn('Close the person', 'd', function (pin) { return call('block', { mail: p.mail, pin: pin }); }, 'Close access of ' + (p.name || p.mail) + ' on all devices?', true) : btn('Open again', '', function () { return call('unblock', { mail: p.mail }); }),
           (function () { var b = el('button', 'x', 'Log'); b.onclick = function () { PICK = p.mail; TAB = 'log'; draw(); }; return b; })()));
         m.appendChild(c);
       });
@@ -247,7 +250,7 @@
     log: function (m) {
       if (PICK) { var b = el('button', 'x', 'Show everybody'); b.onclick = function () { PICK = ''; draw(); }; add(m, el('p', 'm', PICK), b); }
       D.log.filter(function (x) { return !PICK || x.mail === PICK; }).forEach(function (x) {
-        var t = el('div'); add(t, el('div', /dup|refused|badcode|mailerr/.test(x.ev) ? 'err' : '', (x.mail ? (PICK ? '' : nameOf(x.mail) + ': ') : '') + (EV[x.ev] || x.ev)), x.info ? el('div', 'm', x.info) : null);
+        var t = el('div'); add(t, el('div', /dup|refused|badcode|badpin|mailerr/.test(x.ev) ? 'err' : '', (x.mail ? (PICK ? '' : nameOf(x.mail) + ': ') : '') + (EV[x.ev] || x.ev)), x.info ? el('div', 'm', x.info) : null);
         m.appendChild(add(el('div', 'row'), el('div', 'm', when(x.at)), t));
       });
     },
@@ -257,10 +260,23 @@
       if (D.mail.set) m.appendChild(el('h2', '', 'E-mails'));
       if (D.mail.set) m.appendChild(el('p', 'm', 'Last e-mail sent: ' + when(D.mail.ok)));
       if (D.mail.set) m.appendChild(add(el('div', 'b'), btn('Send a test e-mail to me', '', function () { return call('mailtest').then(function (r) { if (!r.sent) throw new Error('the e-mail could not be sent'); say('Sent. Look into the mailbox.'); }); })));
+      m.appendChild(el('h2', '', 'PIN for closing and removing'));
+      (function () {
+        var c = el('div', 'c'), o = pinField(), n = pinField(), s = el('button', 'x' + (D.pin ? '' : ' p'), D.pin ? 'Change the PIN' : 'Set the PIN');
+        add(c, el('div', D.pin ? 'ok' : 'warn', D.pin ? 'Set: closing a device or a person, removing a browser and changing the rules ask for it.' : 'Not set: one wrong tap and a “Yes” can close a person. Choose 4 to 8 digits.'));
+        if (D.pin) add(c, add(el('label', '', 'The PIN now'), o));
+        add(c, add(el('label', '', D.pin ? 'New PIN' : 'PIN'), n), s);
+        s.onclick = function () {
+          if (!/^[0-9]{4,8}$/.test(n.value)) return say('4 to 8 digits', 'warn');
+          s.disabled = true; say('');
+          call('pin', { pin: o.value, next: n.value }).then(function () { if (document.activeElement) document.activeElement.blur(); return load(); }).then(function () { say('The PIN is set. It works on all your panels.'); }).catch(function (e) { say(e.message, 'warn'); s.disabled = false; });
+        };
+        m.appendChild(c);
+      })();
       var dom = el('textarea'); dom.rows = 4; dom.value = D.policy.domains.join('\n'); var days = el('input'); days.type = 'number'; days.min = 1; days.max = 365; days.value = D.policy.lease;
       var one = el('input'), oneL = el('label'); one.type = 'checkbox'; one.checked = D.policy.one !== false; one.style.cssText = 'width:auto;margin:0 8px 0 0'; add(oneL, one); oneL.appendChild(document.createTextNode('Per person one mobile device (iPhone, iPad, Android) and one computer (Windows, Mac): a new one closes the one before of the same kind')); oneL.style.marginBottom = '12px';
       add(m, el('h2', '', 'Who may ask'), add(el('label', '', 'Mail domains, one per line'), dom), add(el('label', '', 'Days a device may stay without a look at the server'), days), oneL,
-        btn('Save', 'p', function () { return call('policy', { domains: dom.value.split(/[\s,;]+/), lease: +days.value, one: one.checked }); }));
+        btn('Save', 'p', function (pin) { return call('policy', { domains: dom.value.split(/[\s,;]+/), lease: +days.value, one: one.checked, pin: pin }); }, 'Change the rules?', true));
       m.appendChild(el('h2', '', 'Data keys on this page'));
       Object.keys(ED).forEach(function (ed) { m.appendChild(el('p', KEYS[ed] ? 'ok' : 'm', ED[ed] + ': ' + (KEYS[ed] ? 'here' : 'not here'))); });
       m.appendChild(add(el('div', 'b'), btn('Take the keys from the reader in this browser', 'p', function () {
@@ -318,7 +334,7 @@
     var box = el('div', 'c'); m.appendChild(box);
     (D.admins || []).forEach(function (x, i) {
       var l = el('div'); add(l, el('div', '', x.name + (x.id === D.me ? '  ·  this browser' : '')), el('div', 'm', 'added ' + when(x.since)));
-      var r = add(el('div', 'dev'), l, x.id === D.me ? null : add(el('div', 'b'), btn('Remove', 'd', function () { return call('drop', { aid: x.id }); }, 'Remove ' + x.name + ', added ' + when(x.since) + '? It can no longer allow or close anything. A browser you still need would have to be added again.')));
+      var r = add(el('div', 'dev'), l, x.id === D.me ? null : add(el('div', 'b'), btn('Remove', 'd', function (pin) { return call('drop', { aid: x.id, pin: pin }); }, 'Remove ' + x.name + ', added ' + when(x.since) + '? It can no longer allow or close anything. A browser you still need would have to be added again.', true)));
       if (!i) r.style.cssText = 'border:0;margin:0;padding:0'; box.appendChild(r);
     });
     if (INV && INV.till < Date.now()) INV = null;
@@ -376,7 +392,7 @@
     VIEW[TAB](m);
   }
   function load() {
-    return call('list', { log: 500 }).then(function (r) { D = r; if ((document.activeElement && /INPUT|TEXTAREA/.test(document.activeElement.tagName) && TAB === 'set') || document.querySelector('.ask') || PBUSY) return; draw(); }, function (e) {
+    return call('list', { log: 500 }).then(function (r) { D = r; if ((document.activeElement && /INPUT|TEXTAREA/.test(document.activeElement.tagName) && TAB === 'set') || document.querySelector('.ask') || PBUSY || STEPS) return; draw(); }, function (e) {
       if (e.st !== 'no' || !ME) throw e;                                       // removed on another panel: nothing of it stays here
       ME = null; D = null; KEYS = {}; INV = null;
       return Promise.all([del('me'), del('keys')]).then(function () { $('nav').textContent = ''; $('who').textContent = ''; setup(); say('This browser was removed from the owner’s browsers. The data keys were deleted here.', 'warn'); });
@@ -392,7 +408,6 @@
     if (STAND && !ME) return connect(sec, uaName(), spent);                     // the icon was opened on purpose: nothing to press
     var m = $('main'), n = el('input'), b = el('button', 'x p', 'Connect'), tab = APPLE && !STAND; m.textContent = ''; n.value = uaName();
     if (tab) {
-      history.replaceState(null, '', location.pathname + '#add=' + sec);
       add(m, el('h2', '', 'Make MSC Access an app on this device'), steps(['Tap ☰ left of the address (or Share at the bottom). A window with “Done” or an X at the top: tap the compass first.', 'Share → View More ⌄ → Add to Home Screen.', 'Leave “Open as Web App” ON (green), tap Add.', 'Open the new icon MSC Access, then press “Add this browser” on the panel that shows the code.']));
       b.className = 'x'; b.textContent = 'Without an app: connect in Safari';
     } else add(m, el('h2', '', ME ? 'This browser is one of the owner’s already, but has no data keys: get them from the other panel' : 'Make this browser one more owner’s panel'));

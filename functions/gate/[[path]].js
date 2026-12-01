@@ -15,7 +15,7 @@
      POST /gate/<ed>/state  {did, n, log, need, sig}                -> {st: code|wait|ok|off|dup|unknown, n, t, exp, lease, wrap}
      GET  /gate/<ed>/data[/ph[/<pack>]]   X-Dev, X-Ticket           -> as functions/data
      POST /gate/admin/<op>  X-Adm, X-Time, X-Sig                    -> reg, list, allow, deny, off, block, unblock, expect, policy, log,
-                                                                       invite, invited, add, uninvite, join, joined, drop, push, pushtest
+                                                                       invite, invited, add, uninvite, join, joined, drop, push, pushtest, pin
 
    "n" changes at every look: a copy of the whole browser profile on another computer soon presents an old "n" and both are
    stopped (dup) until the owner allows the device again. One lost answer is no reason (the n before is accepted once).
@@ -347,6 +347,24 @@ async function admin(c, op, raw) {
   }
   const a = await c.db.prepare('SELECT * FROM admins WHERE id = ?').bind(aid).first();
   if (!a || !(await signed(a.pubs, text, sig))) return J({ st: 'no' }, 403);
+  /* r32 (the owner's wish): closing a device or a person, removing an owner's browser and changing the rules need the PIN, when one
+     is set (Settings). Only its keyed fingerprint is kept; 5 wrong ones in 15 minutes lock it for that time, on every panel. */
+  const pinRow = await c.db.prepare("SELECT v FROM policy WHERE k = 'pin'").first(), pinHash = (salt, p) => sha(salt + '|' + (c.env.ADMIN_BOOT || 'x') + '|pin|' + p);
+  const pinBad = async () => {
+    if (!pinRow) return '';
+    if ((await c.db.prepare("SELECT COUNT(*) AS n FROM log WHERE ev = 'badpin' AND at > ?").bind(c.now - 15 * 60000).first()).n >= 5) return 'pinlock';
+    const v = JSON.parse(pinRow.v);
+    if (same(await pinHash(v.salt, String(b.pin || '')), v.hash)) return '';
+    await log(c, 'badpin', { info: op + ', on ' + a.name }).run();
+    return 'pin';
+  };
+  if (op === 'off' || op === 'block' || op === 'drop' || op === 'policy' || op === 'pin') { const e = await pinBad(); if (e) return J({ st: e }, 403); }
+  if (op === 'pin') {
+    if (!/^[0-9]{4,8}$/.test(String(b.next || ''))) return J({ st: 'bad' }, 400);
+    const salt = rand(12);
+    await c.db.batch([c.db.prepare("INSERT OR REPLACE INTO policy (k, v) VALUES ('pin', ?)").bind(JSON.stringify({ salt, hash: await pinHash(salt, String(b.next)) })), log(c, 'pin', { info: 'on ' + a.name })]);
+    return J({ st: 'ok' });
+  }
   const dev = async (id) => c.db.prepare('SELECT * FROM devices WHERE id = ?').bind(String(id || '')).first();
   const done = async (list) => { await c.db.batch(list); return J({ st: 'ok' }); };
   if (op === 'list') {
@@ -354,7 +372,7 @@ async function admin(c, op, raw) {
       c.db.prepare('SELECT id, ed, mail, name, ua, kind, st, proof, pube, made, allowed, seen, looks, land FROM devices ORDER BY made DESC LIMIT 500').all(),
       c.db.prepare("SELECT * FROM log WHERE ev NOT IN ('mailok', 'push') ORDER BY id DESC LIMIT ?").bind(Math.min(1000, +b.log || 200)).all(), policy(c.db),
       c.db.prepare("SELECT MAX(at) AS t FROM log WHERE ev = 'mailok'").first(), c.db.prepare("SELECT MAX(at) AS t, MIN(at) AS f FROM log WHERE ev = 'mailerr' AND at > COALESCE((SELECT MAX(at) FROM log WHERE ev = 'mailok'), 0)").first(), c.db.prepare('SELECT id, name, since FROM admins ORDER BY since').all()]);
-    return J({ st: 'ok', now: c.now, people: p.results, devices: d.results.map((x) => Object.assign(x, { num: numOf(x.id) })), log: l.results.map((x) => { delete x.ip; return x; }), policy: pol, admin: a.name, me: a.id, admins: adm.results, push: { key: (await vapid(c)).pub, mine: (await c.db.prepare('SELECT since, ok, bad, url FROM push WHERE adm = ?').bind(a.id).first()) || null }, mail: { set: !!(c.env.MAIL || c.env.MAIL_URL), ok: mo.t || 0, bad: me.t || 0, since: me.f || 0 } });
+    return J({ st: 'ok', now: c.now, people: p.results, devices: d.results.map((x) => Object.assign(x, { num: numOf(x.id) })), log: l.results.map((x) => { delete x.ip; return x; }), policy: pol, admin: a.name, me: a.id, pin: !!pinRow, admins: adm.results, push: { key: (await vapid(c)).pub, mine: (await c.db.prepare('SELECT since, ok, bad, url FROM push WHERE adm = ?').bind(a.id).first()) || null }, mail: { set: !!(c.env.MAIL || c.env.MAIL_URL), ok: mo.t || 0, bad: me.t || 0, since: me.f || 0 } });
   }
   if (op === 'allow') {
     const d = await dev(b.did);
