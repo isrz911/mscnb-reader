@@ -11,7 +11,7 @@
    - state.json: what is stored, for bridge.js. */
 importScripts('reader-core.js');
 
-var VER = 'r34';
+var VER = 'r35';
 var PREFIX = 'msc-reader:' + MSCR.SCOPE + ':';
 var SHELL = PREFIX + VER;
 var FILES = ['./', 'reader-core.js', 'bridge.js', 'reader.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
@@ -129,7 +129,7 @@ function servePhoto(name) {
     return servePhoto0(cfg, name);
   }).catch(function () { return new Response('', { status: 404 }); });
 }
-var noPhoto = {};
+var noPhoto = {}, noSaid = 0;
 function photoOf(cfg, name) {
   if (!cfg.page) return MSCR.phPhoto(name, cfg.k);
   return MSCR.ask('photo', name).then(function (b) { return b ? new Response(b, { headers: { 'Content-Type': 'image/jpeg', 'Cache-Control': 'no-store' } }) : null; });
@@ -142,10 +142,10 @@ function servePhoto0(cfg, name) {
       return MSCR.phSync(SCOPE.href, { only: pack }).then(function () { return photoOf(cfg, name); }).then(function (r2) {
         if (r2) return r2;
         /* r34: the list says the pack is here, the photo is not: what is really here? then once more */
-        if (noPhoto[name] && Date.now() - noPhoto[name] < 60000) return new Response('', { status: 404 });
+        if (noPhoto[name] && Date.now() - noPhoto[name] < 15000) return new Response('', { status: 404 });
         noPhoto[name] = Date.now();
-        return MSCR.phVerify(true).then(function () { return MSCR.phSync(SCOPE.href, { only: pack }); }).then(function () { return photoOf(cfg, name); }).then(function (r3) {
-          if (r3) delete noPhoto[name];
+        return MSCR.phVerify(0).then(function () { return MSCR.phSync(SCOPE.href, { only: pack }); }).then(function () { return photoOf(cfg, name); }).then(function (r3) {
+          if (r3) delete noPhoto[name]; else if (noSaid++ < 5) MSCR.gateNote('photo', VER + ' none ' + name);
           return r3 || new Response('', { status: 404 });
         });
       });
@@ -155,7 +155,7 @@ function servePhoto0(cfg, name) {
 function photos(manual, first) {
   return MSCR.get('cfg').then(function (cfg) {
     if (!cfg || !cfg.src) return null;
-    return MSCR.phSync(SCOPE.href, { manual: !!manual, first: first || '', allowed: pageNet === false ? false : undefined });
+    return MSCR.phDeep().catch(function () {}).then(function () { return MSCR.phSync(SCOPE.href, { manual: !!manual, first: first || '', allowed: pageNet === false ? false : undefined }); });
   }).catch(function () { return null; });
 }
 
@@ -211,8 +211,10 @@ function serveStateDone() { return stateRun.catch(function () {}); }
 function serveState(force, manual) {
   var p = serveState0(force, manual); stateRun = p; return p;
 }
+function soon(p, ms) { return Promise.race([p.catch(function () {}), new Promise(function (res) { setTimeout(res, ms); })]); }
 function serveState0(force, manual) {
-  return (force || manual ? check(true, manual) : Promise.resolve(null)).then(function () { return MSCR.stateOf(VER); }).then(function (s) {
+  /* r35: what is said about the photos is looked at with every look for data and every tap */
+  return (force || manual ? check(true, manual).then(function (r) { return soon(MSCR.phLook(SCOPE.href), 6000).then(function () { return soon(MSCR.phVerify(manual ? 0 : 20000), 8000); }).then(function () { return r; }); }) : Promise.resolve(null)).then(function () { return MSCR.stateOf(VER); }).then(function (s) {
     return new Response(JSON.stringify(s), { headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } });
   });
 }
@@ -246,7 +248,7 @@ self.addEventListener('fetch', function (e) {
     /* r19: photos after the look for data (in the background), or now on a tap ("ph=1&now=1") */
     var first = /^\d{4}$/.test(u.searchParams.get('first') || '') ? u.searchParams.get('first') : '';
     if (u.searchParams.get('ph') === '1') e.waitUntil(photos(now, first));
-    else if (look) e.waitUntil(serveStateDone().then(function () { return photos(false, first); }));
+    else if (look || now) e.waitUntil(serveStateDone().then(function () { return photos(false, first); }));
     return;
   }
   if (rel === '' || rel === 'index.html' || FILES.indexOf(rel) >= 0) {

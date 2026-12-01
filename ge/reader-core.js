@@ -345,7 +345,7 @@
     return locked(function () { return get('glog').then(function (a) { a = (a || []).slice(-400); a.push(x); return put('glog', a); }); }).catch(function () {});
   }
   /* access closed: the data, the photos and the keys of this device go */
-  var GATEKEYS = ['cur', 'cfg', 'cfgp', 'phver', 'last', 'seen', 'phlist', 'phpacks', 'dev', 'gate', 'glog', 'maxt'];
+  var GATEKEYS = ['cur', 'cfg', 'cfgp', 'phdeep', 'last', 'seen', 'phlist', 'phpacks', 'dev', 'gate', 'glog', 'maxt'];
   function gateWipe(why) {
     return Promise.all(GATEKEYS.map(del)).then(function () {
       return self.caches ? caches.delete(PHC) : null;
@@ -517,6 +517,19 @@
     return ask1(false).then(function (r) { return r.status === 401 && cfg.gate ? ask1(true) : r; });
   }
   var phRunning = null, phManual = false;
+  /* r35: only the list of the photos, as it is on the server now (a few hundred bytes when it is the same) */
+  function phLook(base) {
+    return Promise.all([get('cfg'), get('phlist')]).then(function (a) {
+      var cfg = a[0], list = a[1];
+      if (!cfg || !cfg.src || cfg.st) return;
+      return phFetch(base, cfg, '', { etag: list && list.etag }).then(function (r) {
+        if (r.status === 404) return put('phlist', null);
+        if (r.status !== 200) return;
+        var etag = r.headers.get('ETag') || '';
+        return r.json().then(function (j) { return put('phlist', { packs: j.packs || {}, etag: etag, at: Date.now() }); });
+      });
+    });
+  }
   /* r33: a pack is taken once, whoever asks for it: the photos of one defect ask for the same pack at the same moment (seven
      times 26 MB were too much for an iPhone), and the background may be at it already */
   var packRun = {}, onlyRun = {};
@@ -528,12 +541,15 @@
       }).then(function (buf) {
         return Promise.all([caches.open(PHC), get('phpacks')]).then(function (a) {
           var c = a[0], items = phSplit(buf), old = a[1] && a[1][n] && a[1][n].names || [];
-          var at = 0, some = function () {                                       // a few at a time
+          var lost = 0, at = 0, some = function () {                                       // a few at a time
             if (at >= items.length) return Promise.resolve();
             var part = items.slice(at, at + 24); at += 24;
-            return Promise.all(part.map(function (it) { return c.put(phKey(it.name), new Response(it.bytes, { headers: { 'Content-Type': 'application/octet-stream' } })); })).then(some);
+            return Promise.all(part.map(function (it) { return c.put(phKey(it.name), new Response(it.bytes, { headers: { 'Content-Type': 'application/octet-stream' } })).then(function () {
+                return c.match(phKey(it.name)).then(whole).then(function (w) { if (w !== it.bytes.length) lost++; });         // r35: read back, a name alone is not a photo
+              }); })).then(some);
           };
           return some().then(function () {
+            if (lost) throw new Error('photos could not be stored (' + lost + ' of ' + n + ')');
             var now = items.map(function (it) { return it.name; });
             return Promise.all(old.filter(function (x) { return now.indexOf(x) < 0; }).map(function (x) { return c.delete(phKey(x)); })).then(function () {
               /* read again just before: another pack may have come meanwhile */
@@ -547,13 +563,63 @@
     return packRun[n];
   }
   /* r34 (01.12.2026, the user's iPhone: "all green", but photos missing): the list says which packs came, the store says which
-     photos are really here. A pack of which a photo is missing is not here: it is taken again and counted as missing. Looked
-     at every 6 hours, after a download, and at once when a photo on the screen is not found (force). Returns how many packs. */
+     photos are really here. A pack of which a photo is missing is not here: it is taken again and counted as missing.
+     r35 (the user: every update and every tap must check it, green only when both are right): looked at with every look for
+     data, with every tap, before and after every download and when a photo on the screen is not found; "gap" = not again
+     within so many milliseconds. Returns how many packs. */
   var verAt = 0;
-  function phVerify(force) {
-    return get('phver').then(function (v) {
-      if (force ? Date.now() - verAt < 20000 : v && v.r === 1 && Date.now() - v.at < 6 * 3600000) return 0;
-      verAt = Date.now();
+  /* the size of a stored photo, 0 when it is empty or not one of ours */
+  function whole(r) {
+    return r ? r.arrayBuffer().then(function (b) {
+      var u = new Uint8Array(b);
+      if (u.length < HEAD + 48) return 0;
+      for (var i = 0; i < MAGIC.length; i++) if (u[i] !== MAGIC[i]) return 0;
+      return u.length;
+    }).catch(function () { return 0; }) : 0;
+  }
+  /* r35: once on every device: what is inside each stored photo (seen on an iPhone: the name is there, the photo is not). Empty ones
+     are removed, then phVerify counts and the packs come again. Goes on where it stopped. */
+  var deepRun = null;
+  function phDeep() {
+    if (!deepRun) { deepRun = phDeep0(); deepRun.then(function () { deepRun = null; }, function () { deepRun = null; }); }
+    return deepRun;
+  }
+  function phDeep0() {
+    return Promise.all([get('phdeep'), get('phpacks')]).then(function (a) {
+      var v = a[0] || { pos: 0, bad: 0 };
+      if (v.done) return 0;
+      if (!a[1] || !Object.keys(a[1]).length) return put('phdeep', { done: 1, at: Date.now(), n: 0, bad: 0 }).then(function () { return 0; });
+      return caches.open(PHC).then(function (c) {
+        return c.keys().then(function (ks) {
+          function more() {
+            /* first the list is put right, then "checked": never green in between */
+            if (v.pos >= ks.length) return phVerifyNow().then(function () { return put('phdeep', { done: 1, at: Date.now(), n: ks.length, bad: v.bad }); }).then(function () {
+              gateNote('photo', 'checked ' + ks.length + ', empty ' + v.bad); if (BC) { BC.postMessage({ t: 'phprog', part: true }); BC.postMessage({ t: 'phstate', status: 'checked' }); } return v.bad; });
+            var part = ks.slice(v.pos, v.pos + 24);
+            return Promise.all(part.map(function (k) { return c.match(k).then(whole).then(function (w) { if (w) return; v.bad++; return c.delete(k); }); })).then(function () {
+              v.pos += part.length;
+              if (v.pos % 480 < 24) { if (BC) BC.postMessage({ t: 'phprog', check: 1, n: v.pos, of: ks.length }); return put('phdeep', { pos: Math.max(0, v.pos - v.bad), bad: v.bad }); }
+            }).then(more);
+          }
+          if (BC) BC.postMessage({ t: 'phprog', check: 1, n: v.pos, of: ks.length });
+          return more();
+        });
+      });
+    });
+  }
+  var verRun = null;
+  function phVerify(gap) {
+    if (verRun) return verRun;
+    if (Date.now() - verAt < (gap || 0)) return Promise.resolve(0);
+    verAt = Date.now();
+    verRun = phVerify0();
+    verRun.then(function () { verRun = null; }, function () { verRun = null; });
+    return verRun;
+  }
+  function phVerifyNow() { return (verRun || Promise.resolve()).catch(function () {}).then(function () { verAt = Date.now(); return phVerify0(); }); }
+  function phVerify0() {
+    return get('phpacks').then(function (p) {
+      if (!p || !Object.keys(p).length) return 0;
       return caches.open(PHC).then(function (c) { return c.keys(); }).then(function (ks) {
         var here = {}, cut = (SCOPE + 'ph/').length, bad = 0;
         ks.forEach(function (k) { here[new URL(k.url).pathname.slice(cut)] = 1; });
@@ -563,7 +629,6 @@
             var l = q.result || {};
             Object.keys(l).forEach(function (n) { var ns = l[n].names || []; if (!ns.length || ns.some(function (x) { return !here[x]; })) { delete l[n]; bad++; } });
             if (bad) st.put(l, 'phpacks');
-            st.put({ at: Date.now(), r: 1, bad: bad }, 'phver');
           };
           return null;
         }).then(function () { if (bad && BC) BC.postMessage({ t: 'phstate', status: 'lost' }); return bad; });
@@ -580,7 +645,7 @@
        error is shown when the person asked (a tap, a photo being looked at) or a download that had begun broke off. */
     var told = !!(opt && (opt.manual || opt.only));
     if (opt && opt.only && onlyRun[opt.only]) return onlyRun[opt.only];
-    var run = (opt && (opt.only || opt.allowed === false) ? Promise.resolve() : phVerify().catch(function () {})).then(function () { return Promise.all([get('cfg'), get('phlist'), get('phpacks')]); }).then(function (a) {
+    var run = (opt && (opt.only || opt.allowed === false) ? Promise.resolve() : phDeep().catch(function () {}).then(function () { return phVerify(10000).catch(function () {}); })).then(function () { return Promise.all([get('cfg'), get('phlist'), get('phpacks')]); }).then(function (a) {
       var cfg = a[0], list = a[1], local = a[2] || {};
       if (!cfg || !cfg.src || cfg.st) return { status: 'none' };
       return phFetch(base, cfg, '', { etag: list && list.etag }).then(function (r) {
@@ -613,7 +678,7 @@
               return takePack(base, cfg, n, l.packs[n].etag, haveB, bytes).then(function () { local[n] = { etag: l.packs[n].etag }; haveB += l.packs[n].size; });
             });
           });
-          return step.then(function () { verAt = 0; return only ? 0 : phVerify(true).catch(function () { return 0; }); }).then(function (lost) {
+          return step.then(function () { return only ? 0 : phVerifyNow().catch(function () { return 0; }); }).then(function (lost) {
             if (lost) throw new Error('photos could not be stored (' + lost + ' packs)');
             if (BC) BC.postMessage(only && lack.length > todo.length ? { t: 'phprog', part: true } : { t: 'phprog', done: true, got: haveB, bytes: bytes });
             var r = stats('new'); r.have = names.filter(function (n) { return local[n] && local[n].etag === l.packs[n].etag; }).length; r.haveBytes = haveB;
@@ -659,17 +724,17 @@
         if (!hit) return null;
         return hit.arrayBuffer().then(function (buf) { return unpackGz(buf, k); }).then(function (gz) {
           return new Response(gunzip(gz), { headers: { 'Content-Type': 'image/jpeg', 'Cache-Control': 'no-store' } });
-        }, function () { return c.delete(phKey(name)).then(function () { return null; }); });      // r34: stored badly: as if it were not here
+        }, function (e) { gateNote('photo', 'bad ' + name + ' ' + String(e && e.message || e).slice(0, 24)); return c.delete(phKey(name)).then(function () { return null; }); });      // r34: stored badly: as if it were not here
       });
     });
   }
   function phState() {
-    return Promise.all([get('phlist'), get('phpacks')]).then(function (a) {
-      var l = a[0], local = a[1] || {};
+    return Promise.all([get('phlist'), get('phpacks'), get('phdeep')]).then(function (a) {
+      var l = a[0], local = a[1] || {}, deep = !!(a[2] && a[2].done) || !Object.keys(local).length;
       if (!l || !l.packs) return null;
       var names = Object.keys(l.packs), have = 0, haveB = 0, bytes = 0;
       names.forEach(function (n) { bytes += l.packs[n].size; if (local[n] && local[n].etag === l.packs[n].etag) { have++; haveB += l.packs[n].size; } });
-      return { have: have, total: names.length, haveBytes: haveB, bytes: bytes };
+      return { have: have, total: names.length, haveBytes: haveB, bytes: bytes, checked: deep };
     });
   }
 
@@ -686,7 +751,7 @@
   G.MSCR = { SCOPE: SCOPE, lmTime: lmTime, ageHours: ageHours, unpackGz: unpackGz, gunzip: gunzip, inspect: inspect, parseStampJs: parseStampJs, parseLink: parseLink,
              importFile: importFile, datTag: datTag, pendOf: pendOf, checkSource: checkSource, checkAndRecord: checkAndRecord, stateOf: stateOf,
              tokenOf: tokenOf, autoAllowed: autoAllowed, netType: netType, lastSlot: lastSlot,
-             PHC: PHC, phSync: phSync, phPhoto: phPhoto, phVerify: phVerify, phPackOf: phPackOf, phState: phState,
+             PHC: PHC, phSync: phSync, phPhoto: phPhoto, phVerify: phVerify, phDeep: phDeep, phLook: phLook, phPackOf: phPackOf, phState: phState,
              gateStart: gateStart, gateSay: gateSay, gateState: gateState, gateHold: gateHold, gateNote: gateNote, gateWipe: gateWipe, GATEKEYS: GATEKEYS, BC: BC, ask: ask, helper: helper, openPart: openPart,
              get: get, put: put, del: del };
 })(self);
