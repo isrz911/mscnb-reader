@@ -501,7 +501,9 @@
       var f = l.split(' ');
       if (f.length !== 3) return;
       var off = base + parseInt(f[1], 10), len = parseInt(f[2], 10);
-      if (off + len <= u.length) out.push({ name: f[0], bytes: u.slice(off, off + len) });
+      /* r36 (01.12.2026, the real iPhone: 5085 of 6268 photos, "all packs here"): a pack that was cut off is not a pack */
+      if (off + len > u.length) throw new Error('photo pack incomplete');
+      out.push({ name: f[0], bytes: u.slice(off, off + len) });
     });
     return out;
   }
@@ -533,12 +535,21 @@
   /* r33: a pack is taken once, whoever asks for it: the photos of one defect ask for the same pack at the same moment (seven
      times 26 MB were too much for an iPhone), and the background may be at it already */
   var packRun = {}, onlyRun = {};
-  function takePack(base, cfg, n, etag, before, all, told) {
+  function takePack(base, cfg, n, etag, before, all, size) {
     if (!packRun[n]) {
-      packRun[n] = phFetch(base, cfg, n).then(function (r) {
-        if (!r.ok) throw new Error('photo pack HTTP ' + r.status);
-        return readBodyPh(r, before, all);
-      }).then(function (buf) {
+      /* the size must be the one of the list, to the byte: a connection that broke off looks like an ordinary end here */
+      var tries = 0, once = function () {
+        return phFetch(base, cfg, n).then(function (r) {
+          if (!r.ok) throw new Error('photo pack HTTP ' + r.status);
+          return readBodyPh(r, before, all);
+        }).then(function (buf) {
+          if (buf.byteLength === size) return buf;
+          gateNote('photo', 'short ' + n + ' ' + buf.byteLength + '/' + size);
+          if (++tries < 3) return new Promise(function (res) { setTimeout(res, 800 * tries); }).then(once);
+          throw new Error('photo pack incomplete');
+        });
+      };
+      packRun[n] = once().then(function (buf) {
         return Promise.all([caches.open(PHC), get('phpacks')]).then(function (a) {
           var c = a[0], items = phSplit(buf), old = a[1] && a[1][n] && a[1][n].names || [];
           var lost = 0, at = 0, some = function () {                                       // a few at a time
@@ -553,7 +564,7 @@
             var now = items.map(function (it) { return it.name; });
             return Promise.all(old.filter(function (x) { return now.indexOf(x) < 0; }).map(function (x) { return c.delete(phKey(x)); })).then(function () {
               /* read again just before: another pack may have come meanwhile */
-              return kv('readwrite', function (st) { var q = st.get('phpacks'); q.onsuccess = function () { var v = q.result || {}; v[n] = { etag: etag, names: now }; st.put(v, 'phpacks'); }; return null; });
+              return kv('readwrite', function (st) { var q = st.get('phpacks'); q.onsuccess = function () { var v = q.result || {}; v[n] = { etag: etag, names: now, size: size }; st.put(v, 'phpacks'); }; return null; });
             });
           });
         });
@@ -577,31 +588,53 @@
       return u.length;
     }).catch(function () { return 0; }) : 0;
   }
-  /* r35: once on every device: what is inside each stored photo (seen on an iPhone: the name is there, the photo is not). Empty ones
-     are removed, then phVerify counts and the packs come again. Goes on where it stopped. */
-  var deepRun = null;
+  /* r35/r36: once on every device: what is inside each stored photo, and is each pack whole? The size of a pack is 9 bytes, its
+     index and its photos: from what is stored here the size must come out again. A pack that is not whole is not here: phVerify
+     counts, and it comes again. */
+  var deepRun = null, DEEP = 2;
   function phDeep() {
     if (!deepRun) { deepRun = phDeep0(); deepRun.then(function () { deepRun = null; }, function () { deepRun = null; }); }
     return deepRun;
   }
   function phDeep0() {
-    return Promise.all([get('phdeep'), get('phpacks')]).then(function (a) {
-      var v = a[0] || { pos: 0, bad: 0 };
-      if (v.done) return 0;
-      if (!a[1] || !Object.keys(a[1]).length) return put('phdeep', { done: 1, at: Date.now(), n: 0, bad: 0 }).then(function () { return 0; });
+    return Promise.all([get('phdeep'), get('phpacks'), get('phlist')]).then(function (a) {
+      var v = a[0] || {}, list = a[2] && a[2].packs || {}, done = function (n, bad, cut) { return put('phdeep', { done: DEEP, at: Date.now(), n: n, bad: bad, cut: cut }); };
+      if (v.done === DEEP) return 0;
+      if (!a[1] || !Object.keys(a[1]).length) return done(0, 0, 0).then(function () { return 0; });
       return caches.open(PHC).then(function (c) {
         return c.keys().then(function (ks) {
+          var pos = 0, bad = 0, len = {}, cutAt = (SCOPE + 'ph/').length;
           function more() {
-            /* first the list is put right, then "checked": never green in between */
-            if (v.pos >= ks.length) return phVerifyNow().then(function () { return put('phdeep', { done: 1, at: Date.now(), n: ks.length, bad: v.bad }); }).then(function () {
-              gateNote('photo', 'checked ' + ks.length + ', empty ' + v.bad); if (BC) { BC.postMessage({ t: 'phprog', part: true }); BC.postMessage({ t: 'phstate', status: 'checked' }); } return v.bad; });
-            var part = ks.slice(v.pos, v.pos + 24);
-            return Promise.all(part.map(function (k) { return c.match(k).then(whole).then(function (w) { if (w) return; v.bad++; return c.delete(k); }); })).then(function () {
-              v.pos += part.length;
-              if (v.pos % 480 < 24) { if (BC) BC.postMessage({ t: 'phprog', check: 1, n: v.pos, of: ks.length }); return put('phdeep', { pos: Math.max(0, v.pos - v.bad), bad: v.bad }); }
+            if (pos >= ks.length) return finish();
+            var part = ks.slice(pos, pos + 24);
+            return Promise.all(part.map(function (k) { return c.match(k).then(whole).then(function (w) { if (w) { len[new URL(k.url).pathname.slice(cutAt)] = w; return; } bad++; return c.delete(k); }); })).then(function () {
+              pos += part.length;
+              if (pos % 480 < 24 && BC) BC.postMessage({ t: 'phprog', check: 1, n: pos, of: ks.length });
             }).then(more);
           }
-          if (BC) BC.postMessage({ t: 'phprog', check: 1, n: v.pos, of: ks.length });
+          function finish() {
+            var cut = 0;
+            /* first the list is put right, then "checked": never green in between */
+            return kv('readwrite', function (st) {
+              var q = st.get('phpacks');
+              q.onsuccess = function () {
+                var l = q.result || {};
+                Object.keys(l).forEach(function (n) {
+                  var ns = l[n].names || [], off = 0, sum = 9, ok = ns.length > 0 && !!list[n];
+                  ns.forEach(function (x) { var w = len[x]; if (!w) { ok = false; return; } sum += x.length + String(off).length + String(w).length + 3 + w; off += w; });
+                  if (ok && Math.abs(sum - list[n].size) > 2) ok = false;            // the last line break of the index may be there or not
+                  if (ok) l[n].size = list[n].size; else { delete l[n]; cut++; }
+                });
+                st.put(l, 'phpacks');
+              };
+              return null;
+            }).then(function () { return done(ks.length, bad, cut); }).then(function () {
+              gateNote('photo', 'checked ' + ks.length + ', empty ' + bad + ', packs not whole ' + cut);
+              if (BC) { BC.postMessage({ t: 'phprog', part: true }); BC.postMessage({ t: 'phstate', status: 'checked' }); }
+              return bad + cut;
+            });
+          }
+          if (BC) BC.postMessage({ t: 'phprog', check: 1, n: 0, of: ks.length });
           return more();
         });
       });
@@ -618,8 +651,9 @@
   }
   function phVerifyNow() { return (verRun || Promise.resolve()).catch(function () {}).then(function () { verAt = Date.now(); return phVerify0(); }); }
   function phVerify0() {
-    return get('phpacks').then(function (p) {
-      if (!p || !Object.keys(p).length) return 0;
+    return Promise.all([get('phpacks'), get('phdeep')]).then(function (a) {
+      var p = a[0];
+      if (!p || !Object.keys(p).length || !a[1] || a[1].done !== DEEP) return 0;      // first phDeep: it knows which packs are whole
       return caches.open(PHC).then(function (c) { return c.keys(); }).then(function (ks) {
         var here = {}, cut = (SCOPE + 'ph/').length, bad = 0;
         ks.forEach(function (k) { here[new URL(k.url).pathname.slice(cut)] = 1; });
@@ -627,7 +661,7 @@
           var q = st.get('phpacks');
           q.onsuccess = function () {
             var l = q.result || {};
-            Object.keys(l).forEach(function (n) { var ns = l[n].names || []; if (!ns.length || ns.some(function (x) { return !here[x]; })) { delete l[n]; bad++; } });
+            Object.keys(l).forEach(function (n) { var ns = l[n].names || []; if (!ns.length || !l[n].size || ns.some(function (x) { return !here[x]; })) { delete l[n]; bad++; } });
             if (bad) st.put(l, 'phpacks');
           };
           return null;
@@ -675,7 +709,7 @@
             step = step.then(function () {
               told = true;
               if (BC) BC.postMessage({ t: 'phprog', pack: i + 1, packs: todo.length, got: haveB, bytes: bytes });
-              return takePack(base, cfg, n, l.packs[n].etag, haveB, bytes).then(function () { local[n] = { etag: l.packs[n].etag }; haveB += l.packs[n].size; });
+              return takePack(base, cfg, n, l.packs[n].etag, haveB, bytes, l.packs[n].size).then(function () { local[n] = { etag: l.packs[n].etag }; haveB += l.packs[n].size; });
             });
           });
           return step.then(function () { return only ? 0 : phVerifyNow().catch(function () { return 0; }); }).then(function (lost) {
@@ -730,7 +764,7 @@
   }
   function phState() {
     return Promise.all([get('phlist'), get('phpacks'), get('phdeep')]).then(function (a) {
-      var l = a[0], local = a[1] || {}, deep = !!(a[2] && a[2].done) || !Object.keys(local).length;
+      var l = a[0], local = a[1] || {}, deep = !!(a[2] && a[2].done === DEEP) || !Object.keys(local).length;
       if (!l || !l.packs) return null;
       var names = Object.keys(l.packs), have = 0, haveB = 0, bytes = 0;
       names.forEach(function (n) { bytes += l.packs[n].size; if (local[n] && local[n].etag === l.packs[n].etag) { have++; haveB += l.packs[n].size; } });
