@@ -115,8 +115,10 @@
     /* phones upright: the badge is wider than the page's own pill, so the logo gets a little smaller (it keeps its shape);
        on sheets without the Filters button the badge moves to the right edge */
     '@media (orientation:portrait),(min-height:601px){html.mscr .dm-mob #dm-logo{max-width:calc(100vw - 285px - var(--sal) - var(--sar))!important}' +
-    'html.mscr .dm-hf.dm-mob #dm-off{right:calc(10px + var(--sar))!important;left:auto!important}' +
-    'html.mscr .dm-hf.dm-mob #dm-logo{max-width:calc(100vw - 195px - var(--sal) - var(--sar))!important}}' +
+    /* r40 (user 01.12.2026: "the filters are lost"): PROJECT HEALTH and CAB / CRD Week Status are such sheets too, but with
+       the Filters button: there the badge stays at its left (it lay on the button) */
+    'html.mscr .dm-hf.dm-mob:not(.dm-ph):not(.dm-cw) #dm-off,html.mscr .dm-hf.dm-mob.dm-cwoff:not(.dm-ph) #dm-off{right:calc(10px + var(--sar))!important;left:auto!important}' +
+    'html.mscr .dm-hf.dm-mob:not(.dm-ph):not(.dm-cw) #dm-logo,html.mscr .dm-hf.dm-mob.dm-cwoff:not(.dm-ph) #dm-logo{max-width:calc(100vw - 195px - var(--sal) - var(--sar))!important}}' +
     /* wide screens (tablet sideways, computer). r26 (user 30.11.2026, variant A of the mock-up: the badge at the right covered
        SEARCH and there were two labels with the same time): the page's own box under the logo (#dm-st) is the one label,
        the badge is not shown. A page without that box (before c24) keeps the badge in the header at the right */
