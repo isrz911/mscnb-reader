@@ -7,7 +7,10 @@
 (function () {
   'use strict';
   var IT = /^it\b/i.test(navigator.language || '');
-  function again() { try { if (window.__mscSave) window.__mscSave(); } catch (e) {} location.reload(); }
+  /* r29: the worker cannot read the key here (iOS): this page helps it, and a new opening goes over the reader page */
+  if (window.MSCR) MSCR.helper();
+  try { sessionStorage.removeItem('mscr-go'); } catch (e) {}                 // the data page is here: no circle (index.html, goOnce)
+  function again() { try { if (window.__mscSave) window.__mscSave(); } catch (e) {} if (window.MSCR) location.replace('./?go=1'); else location.reload(); }
   /* r20: did the page know at its start that photos are here (the worker sets the flag before the page's scripts)? */
   var PH_AT_LOAD = !!window.__MSC_PH, phReload = false;
 

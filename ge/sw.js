@@ -11,7 +11,7 @@
    - state.json: what is stored, for bridge.js. */
 importScripts('reader-core.js');
 
-var VER = 'r28';
+var VER = 'r29';
 var PREFIX = 'msc-reader:' + MSCR.SCOPE + ':';
 var SHELL = PREFIX + VER;
 var FILES = ['./', 'reader-core.js', 'bridge.js', 'reader.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
@@ -48,7 +48,8 @@ function check(force, manual) {
   if (!manual && Date.now() - lastCheck < (force ? MIN_GAP : EVERY)) return Promise.resolve(null);
   lastCheck = Date.now();
   var run = MSCR.get('cfg').then(function (cfg) {
-    return cfg && cfg.src ? MSCR.checkAndRecord(SCOPE.href, { manual: !!manual, allowed: pageNet === false ? false : undefined }) : null;
+    var o = { manual: !!manual, allowed: pageNet === false ? false : undefined };
+    return cfg && cfg.src ? (cfg.page ? MSCR.ask('check', o) : MSCR.checkAndRecord(SCOPE.href, o)) : null;       // r29: cfg.page = a page has the key, not the worker
   }).then(function (r) { if (checking === run) checking = null; return r; }, function () { if (checking === run) checking = null; return null; });
   checking = run;
   return run;
@@ -123,17 +124,21 @@ function prependHead(text) {
    when the person asked for photos. */
 function servePhoto(name) {
   return MSCR.get('cfg').then(function (cfg) {
-    if (!cfg || !cfg.k) return new Response('', { status: 404 });
+    if (!cfg || !(cfg.k || cfg.page)) return new Response('', { status: 404 });
     if (cfg.gate) return MSCR.gateHold(cfg).then(function (why) { return why ? new Response('', { status: 404 }) : servePhoto0(cfg, name); });
     return servePhoto0(cfg, name);
   }).catch(function () { return new Response('', { status: 404 }); });
 }
+function photoOf(cfg, name) {
+  if (!cfg.page) return MSCR.phPhoto(name, cfg.k);
+  return MSCR.ask('photo', name).then(function (b) { return b ? new Response(b, { headers: { 'Content-Type': 'image/jpeg', 'Cache-Control': 'no-store' } }) : null; });
+}
 function servePhoto0(cfg, name) {
-    return MSCR.phPhoto(name, cfg.k).then(function (r) {
+    return photoOf(cfg, name).then(function (r) {
       if (r) return r;
       var pack = MSCR.phPackOf(name);
       if (!pack || !MSCR.autoAllowed() || pageNet === false) return new Response('', { status: 404 });
-      return MSCR.phSync(SCOPE.href, { only: pack }).then(function () { return MSCR.phPhoto(name, cfg.k); }).then(function (r2) {
+      return MSCR.phSync(SCOPE.href, { only: pack }).then(function () { return photoOf(cfg, name); }).then(function (r2) {
         return r2 || new Response('', { status: 404 });
       });
     });
@@ -153,7 +158,7 @@ function toIndex(why) {
 function serveApp() {
   return Promise.all([MSCR.get('cfg'), MSCR.get('cur')]).then(function (a) {
     var cfg = a[0], cur = a[1];
-    if (!cfg || !cfg.k || !cur || !cur.dat) return toIndex('');
+    if (!cfg || !(cfg.k || cfg.page) || !cur || !cur.dat) return toIndex('');
     /* r27, the gate: too long without a look at the server, or the key of this device was seen in two places: first a
        look now (with network it may be all right again), then the page is not shown */
     return MSCR.gateHold(cfg).then(function (why) {
@@ -163,16 +168,16 @@ function serveApp() {
 }
 function serveData(cfg, cur) {
     if (cfg.gate) MSCR.gateNote('open', cur.lm);
-    return Promise.all([MSCR.unpackGz(cur.dat, cfg.k), MSCR.get('phlist')]).then(function (r) {
+    return Promise.all([cfg.page ? MSCR.ask('unpack', null, 'index') : MSCR.unpackGz(cur.dat, cfg.k), MSCR.get('phlist')]).then(function (r) {
       var gz = r[0], hasPh = !!(r[1] && r[1].packs);
       /* r19: with photos, the page learns before its own scripts run that /ph/... answers (as in the Live program,
          window.__MSC_PH); an own doctype first keeps standards mode, the page's doctype later is ignored */
-      var body = MSCR.gunzip(gz).pipeThrough(appendTail('\n<script src="bridge.js"></script>\n'));
+      var body = MSCR.gunzip(gz).pipeThrough(appendTail((cfg.page ? '\n<script src="reader-core.js"></script>' : '') + '\n<script src="bridge.js"></script>\n'));
       /* r24: __MSC_AT = which stored file this page is (bridge.js: a new app with the same snapshot also opens again) */
       body = body.pipeThrough(prependHead('<!DOCTYPE html>' + OPENING + '<script>window.__MSC_AT=' + (+cur.at || 0) + ';</script>' + (hasPh ? '<script>window.__MSC_PH=1;</script>' : '') +
         '<script>(' + keepView.toString() + ')();</script>\n'));
       return new Response(body, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } });
-    }, function (e) { return toIndex(String(e && e.message || e)); });
+    }, function (e) { return toIndex(e && e.nopage ? '' : String(e && e.message || e)); });      // r29: no reader page open -> it comes first, and opens the data
 }
 
 function serveStamp() {

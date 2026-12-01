@@ -125,7 +125,52 @@
       });
     });
   }
-  function get(k) { return kv('readonly', function (st) { return st.get(k); }); }
+  function get0(k) { return kv('readonly', function (st) { return st.get(k); }); }
+  /* r29 (01.12.2026, seen on an iPhone with iOS 27.2): a service worker of Safari on iOS cannot read keys that are stored
+     as keys (CryptoKey): "cfg" and "dev" come back as null there (in pages, and in Safari on the Mac, they do not). So the
+     worker knows from "cfgp" (no key in it) that this device has access, and whatever needs a key is done by an open page
+     of the reader (helper() there, ask() here). Nothing changes where the worker can read the keys. */
+  var WORKER = typeof G.clients !== 'undefined' && typeof G.importScripts === 'function';
+  function get(k) {
+    return WORKER && k === 'cfg' ? get0(k).then(function (v) { return v || get0('cfgp'); }) : get0(k);
+  }
+  /* only: 'index' = only the reader page itself (it stays while the data page is being opened, an old data page may not) */
+  function ask(op, arg, only) {
+    return G.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(function (cs) {
+      cs = cs.filter(function (c) { var p = new URL(c.url).pathname; return only ? p === SCOPE : p.indexOf(SCOPE) === 0; });
+      if (!cs.length) { var e = new Error('no page'); e.nopage = true; throw e; }
+      return new Promise(function (res, rej) {
+        var left = cs.length, t = setTimeout(function () { rej(new Error('the page did not answer')); }, 60000);
+        cs.forEach(function (c) {
+          var ch = new MessageChannel();
+          ch.port1.onmessage = function (e) {
+            var m = e.data || {};
+            if (m.ok) { clearTimeout(t); res(m.v); } else if (--left === 0) { clearTimeout(t); rej(new Error(m.err || 'failed')); }
+          };
+          c.postMessage({ t: 'msc-ask', op: op, arg: arg }, [ch.port2]);
+        });
+      });
+    });
+  }
+  function helper() {
+    var sw = G.navigator && navigator.serviceWorker;
+    if (!sw) return;
+    var ops = {
+      unpack: function () { return Promise.all([get('cfg'), get('cur')]).then(function (a) { if (!a[0] || !a[0].k || !a[1] || !a[1].dat) throw new Error('nothing stored'); return unpackGz(a[1].dat, a[0].k); }); },
+      photo: function (name) { return get('cfg').then(function (c) { return phPhoto(name, c.k); }).then(function (r) { return r ? r.arrayBuffer() : null; }); },
+      look: function () { return get('cfg').then(function (c) { return gateState(c.gate, c.n); }).then(function (r) { return { st: r.st }; }); },
+      check: function (o) { return checkAndRecord(new URL('./', location.href).href, o); }
+    };
+    sw.addEventListener('message', function (e) {
+      var m = e.data || {}, port = e.ports && e.ports[0];
+      if (m.t !== 'msc-ask' || !port || !ops[m.op]) return;
+      Promise.resolve().then(function () { return ops[m.op](m.arg); }).then(function (v) { port.postMessage({ ok: 1, v: v }); },
+        function (x) { port.postMessage({ ok: 0, err: String(x && x.message || x) }); });
+    });
+    if (sw.startMessages) sw.startMessages();
+  }
+  /* what the worker may know without the key */
+  function openPart(cfg, dev) { return put('cfgp', { gate: cfg.gate, src: cfg.src, n: cfg.n, id: dev.id, page: 1 }); }
   function put(k, v) { return kv('readwrite', function (st) { st.put(v, k); }); }
   function del(k) { return kv('readwrite', function (st) { st.delete(k); }); }
 
@@ -250,7 +295,10 @@
     });
   }
   /* a look at the gate: what the server says about this device now. Throws without network. */
-  function gateState(gate, name) { return locked(function () { return gateState0(gate, name, 0); }); }
+  function gateState(gate, name) {
+    var here = function () { return locked(function () { return gateState0(gate, name, 0); }); };
+    return WORKER ? get0('dev').then(function (d) { return d === null ? ask('look') : here(); }) : here();
+  }
   function gateState0(gate, name, again) {
     return Promise.all([get('dev'), get('gate'), get('cfg'), get('glog')]).then(function (a) {
       var d = a[0], g = a[1], cfg = a[2], ev = (a[3] || []).slice(0, 140);
@@ -267,12 +315,12 @@
         if (ev.length) step = step.then(function () { return get('glog'); }).then(function (cur) { return put('glog', (cur || []).slice(ev.length)); });
         if (!need) return step.then(function () { return r; });
         if (!r.wrap || !r.wrap.wrap) return step.then(function () { return { st: 'wait' }; });
-        return step.then(function () { return unwrap(d, r.wrap); }).then(function (k) { return put('cfg', { gate: gate, src: gate + '/data', n: name || '', k: k }); }).then(function () { return r; });
+        return step.then(function () { return unwrap(d, r.wrap); }).then(function (k) { var c = { gate: gate, src: gate + '/data', n: name || '', k: k }; return put('cfg', c).then(function () { return openPart(c, d); }); }).then(function () { return r; });
       });
     });
   }
   function gateAuth(cfg, base, look) {
-    var head = function () { return Promise.all([get('dev'), get('gate')]).then(function (a) { return { 'X-Dev': a[0].id, 'X-Ticket': a[1].t }; }); };
+    var head = function () { return Promise.all([get('dev'), get('gate')]).then(function (a) { return { 'X-Dev': a[0] ? a[0].id : cfg.id, 'X-Ticket': a[1].t }; }); };
     return get('gate').then(function (g) {
       if (!look && g && g.t && Date.now() < g.tx) return head();
       return gateState(cfg.gate, cfg.n).then(function (r) {
@@ -297,7 +345,7 @@
     return locked(function () { return get('glog').then(function (a) { a = (a || []).slice(-400); a.push(x); return put('glog', a); }); }).catch(function () {});
   }
   /* access closed: the data, the photos and the keys of this device go */
-  var GATEKEYS = ['cur', 'cfg', 'last', 'seen', 'phlist', 'phpacks', 'dev', 'gate', 'glog', 'maxt'];
+  var GATEKEYS = ['cur', 'cfg', 'cfgp', 'last', 'seen', 'phlist', 'phpacks', 'dev', 'gate', 'glog', 'maxt'];
   function gateWipe(why) {
     return Promise.all(GATEKEYS.map(del)).then(function () {
       return self.caches ? caches.delete(PHC) : null;
@@ -587,6 +635,6 @@
              importFile: importFile, datTag: datTag, pendOf: pendOf, checkSource: checkSource, checkAndRecord: checkAndRecord, stateOf: stateOf,
              tokenOf: tokenOf, autoAllowed: autoAllowed, netType: netType, lastSlot: lastSlot,
              PHC: PHC, phSync: phSync, phPhoto: phPhoto, phPackOf: phPackOf, phState: phState,
-             gateStart: gateStart, gateSay: gateSay, gateState: gateState, gateHold: gateHold, gateNote: gateNote, gateWipe: gateWipe, GATEKEYS: GATEKEYS, BC: BC,
+             gateStart: gateStart, gateSay: gateSay, gateState: gateState, gateHold: gateHold, gateNote: gateNote, gateWipe: gateWipe, GATEKEYS: GATEKEYS, BC: BC, ask: ask, helper: helper, openPart: openPart,
              get: get, put: put, del: del };
 })(self);

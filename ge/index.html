@@ -292,11 +292,22 @@
     /* updateViaCache none: a new version of the reader (sw.js, reader-core.js) is seen at the next start */
     return navigator.serviceWorker.register('sw.js', { scope: './', updateViaCache: 'none' }).then(function () { return navigator.serviceWorker.ready; });
   }
+  /* r29: the data page sent us straight back: not again by itself (a circle without end), the card with Open is shown */
+  function goOnce() {
+    var t = Date.now(), b;
+    try { b = JSON.parse(sessionStorage.getItem('mscr-go') || '[]').filter(function (x) { return t - x < 8000; }); } catch (e) { b = []; }
+    if (b.length >= 2) { msg(T.stored + (IT ? 'la pagina dei dati non si apre, tocchi Apri' : 'the data page does not open, tap Open'), 'err'); return false; }
+    b.push(t);
+    try { sessionStorage.setItem('mscr-go', JSON.stringify(b)); } catch (e) {}
+    return true;
+  }
   function load() {
     return Promise.all([MSCR.get('cfg'), MSCR.get('cur'), MSCR.get('last')]).then(function (a) {
       cfg = a[0] || null; cur = a[1] || null;
       var l = a[2];
       pend = MSCR.pendOf(l, cur);
+      /* a device that got its access before r29 */
+      if (cfg && cfg.gate && cfg.k) return MSCR.get('cfgp').then(function (p) { return p ? null : MSCR.get('dev').then(function (d) { return d ? MSCR.openPart(cfg, d) : null; }); }).catch(function () {});
     });
   }
 
@@ -499,7 +510,7 @@
       }
     }).then(function () {
       /* straight to the data, unless the person came here to update, or just opened the access link in a browser tab */
-      if (cfg && cur && !Q.get('manage') && !Q.get('err') && !(fresh && !STANDALONE)) { location.replace('app'); return; }
+      if (cfg && cur && !Q.get('manage') && !Q.get('err') && !(fresh && !STANDALONE) && goOnce()) { location.replace('app'); return; }
       render();
       /* the Home Screen steps in Safari: the first time the access link is opened on this device, and (r14) as long as
          there is no data yet and the card was not put away with "Later" (a reload for a new version keeps it) */
@@ -568,6 +579,7 @@
       return caches && caches.keys ? caches.keys().then(function (ks) { return Promise.all(ks.filter(function (k) { return k.indexOf(pre) === 0 || k === MSCR.PHC; }).map(function (k) { return caches.delete(k); })); }) : null;
     }).then(function () { location.replace('./'); });
   };
+  if (GATE) MSCR.helper();
   start();
 })();
 </script>
