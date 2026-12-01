@@ -11,7 +11,7 @@
    - state.json: what is stored, for bridge.js. */
 importScripts('reader-core.js');
 
-var VER = 'r31';
+var VER = 'r33';
 var PREFIX = 'msc-reader:' + MSCR.SCOPE + ':';
 var SHELL = PREFIX + VER;
 var FILES = ['./', 'reader-core.js', 'bridge.js', 'reader.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
@@ -144,10 +144,10 @@ function servePhoto0(cfg, name) {
     });
 }
 /* r19: all photos in the background, after a look for data (on an allowed network), or on a tap (manual) */
-function photos(manual) {
+function photos(manual, first) {
   return MSCR.get('cfg').then(function (cfg) {
     if (!cfg || !cfg.src) return null;
-    return MSCR.phSync(SCOPE.href, { manual: !!manual, allowed: pageNet === false ? false : undefined });
+    return MSCR.phSync(SCOPE.href, { manual: !!manual, first: first || '', allowed: pageNet === false ? false : undefined });
   }).catch(function () { return null; });
 }
 
@@ -236,8 +236,9 @@ self.addEventListener('fetch', function (e) {
     var look = u.searchParams.get('check') === '1', now = u.searchParams.get('now') === '1';
     e.respondWith(serveState(look, now));
     /* r19: photos after the look for data (in the background), or now on a tap ("ph=1&now=1") */
-    if (u.searchParams.get('ph') === '1') e.waitUntil(photos(now));
-    else if (look) e.waitUntil(serveStateDone().then(function () { return photos(false); }));
+    var first = /^\d{4}$/.test(u.searchParams.get('first') || '') ? u.searchParams.get('first') : '';
+    if (u.searchParams.get('ph') === '1') e.waitUntil(photos(now, first));
+    else if (look) e.waitUntil(serveStateDone().then(function () { return photos(false, first); }));
     return;
   }
   if (rel === '' || rel === 'index.html' || FILES.indexOf(rel) >= 0) {

@@ -383,7 +383,10 @@
     if (same && !cfg.st) return Promise.all([authOf(cfg, base, true), cur && cur.dat ? datTag(cur.dat) : '']).then(function (a) {
       var h = a[0], mine = a[1] ? '"' + a[1] + '"' : '';
       if (mine) h['If-None-Match'] = cur.tag || mine;
-      return fetch(src, { method: probe ? 'HEAD' : 'GET', cache: 'no-store', headers: h, credentials: 'same-origin' }).then(function (r) {
+      var go = function (hh) { return fetch(src, { method: probe ? 'HEAD' : 'GET', cache: 'no-store', headers: hh, credentials: 'same-origin' }); };
+      return go(h).then(function (r) {
+        return r.status === 401 && cfg.gate ? authOf(cfg, base, true).then(function (h2) { if (mine) h2['If-None-Match'] = h['If-None-Match']; return go(h2); }) : r;
+      }).then(function (r) {
         if (r.status === 304) return { status: 'same', batch: cur.batch, lm: cur.lm };
         if (!r.ok) throw new Error('data HTTP ' + r.status);
         var etag = r.headers.get('ETag') || '', lastmod = r.headers.get('Last-Modified') || '';
@@ -504,12 +507,42 @@
   }
   function phFetch(base, cfg, path, opt) {
     var src = new URL(cfg.src + '/ph' + (path ? '/' + path : ''), base);
-    return authOf(cfg, base, false).then(function (h) {
-      if (opt && opt.etag) h['If-None-Match'] = opt.etag;
-      return fetch(src, { method: opt && opt.head ? 'HEAD' : 'GET', cache: 'no-store', headers: h, credentials: 'same-origin' });
-    });
+    function ask1(look) {
+      return authOf(cfg, base, look).then(function (h) {
+        if (opt && opt.etag) h['If-None-Match'] = opt.etag;
+        return fetch(src, { method: opt && opt.head ? 'HEAD' : 'GET', cache: 'no-store', headers: h, credentials: 'same-origin' });
+      });
+    }
+    /* r33: the server does not know this ticket (its answer with a newer one got lost on the way): a look, then once more */
+    return ask1(false).then(function (r) { return r.status === 401 && cfg.gate ? ask1(true) : r; });
   }
   var phRunning = null, phManual = false;
+  /* r33: a pack is taken once, whoever asks for it: the photos of one defect ask for the same pack at the same moment (seven
+     times 26 MB were too much for an iPhone), and the background may be at it already */
+  var packRun = {}, onlyRun = {};
+  function takePack(base, cfg, n, etag, before, all, told) {
+    if (!packRun[n]) {
+      packRun[n] = phFetch(base, cfg, n).then(function (r) {
+        if (!r.ok) throw new Error('photo pack HTTP ' + r.status);
+        return readBodyPh(r, before, all);
+      }).then(function (buf) {
+        return Promise.all([caches.open(PHC), get('phpacks')]).then(function (a) {
+          var c = a[0], items = phSplit(buf), old = a[1] && a[1][n] && a[1][n].names || [];
+          return Promise.all(items.map(function (it) {
+            return c.put(phKey(it.name), new Response(it.bytes, { headers: { 'Content-Type': 'application/octet-stream' } }));
+          })).then(function () {
+            var now = items.map(function (it) { return it.name; });
+            return Promise.all(old.filter(function (x) { return now.indexOf(x) < 0; }).map(function (x) { return c.delete(phKey(x)); })).then(function () {
+              /* read again just before: another pack may have come meanwhile */
+              return kv('readwrite', function (st) { var q = st.get('phpacks'); q.onsuccess = function () { var v = q.result || {}; v[n] = { etag: etag, names: now }; st.put(v, 'phpacks'); }; return null; });
+            });
+          });
+        });
+      });
+      packRun[n].then(function () { delete packRun[n]; }, function () { delete packRun[n]; });
+    }
+    return packRun[n];
+  }
   /* one photo update: list, then the missing or changed packs (or, with opt.only, just that pack). Result
      {status: 'none'|'same'|'new'|'pending'|'err', have, total, haveBytes, bytes, err}; never throws. */
   function phSync(base, opt) {
@@ -519,6 +552,7 @@
     /* r26: a look in the background that did not reach the list (no network) is not a photo error: nothing is said. An
        error is shown when the person asked (a tap, a photo being looked at) or a download that had begun broke off. */
     var told = !!(opt && (opt.manual || opt.only));
+    if (opt && opt.only && onlyRun[opt.only]) return onlyRun[opt.only];
     var run = Promise.all([get('cfg'), get('phlist'), get('phpacks')]).then(function (a) {
       var cfg = a[0], list = a[1], local = a[2] || {};
       if (!cfg || !cfg.src || cfg.st) return { status: 'none' };
@@ -531,42 +565,29 @@
       }).then(function (l) {
         if (!l) return { status: 'none' };
         var names = Object.keys(l.packs).sort(), todo = names.filter(function (n) { return !local[n] || local[n].etag !== l.packs[n].etag; });
-        if (opt && opt.only) todo = todo.filter(function (n) { return n === opt.only; });
+        var lack = todo, only = !!(opt && opt.only);                           // lack = all that are not here, also for one pack: the numbers stay true
+        if (only) todo = todo.filter(function (n) { return n === opt.only; });
+        /* r33: the ship on the screen first */
+        if (opt && opt.first) todo = todo.filter(function (n) { return n.indexOf(opt.first + '_') === 0; }).concat(todo.filter(function (n) { return n.indexOf(opt.first + '_') !== 0; }));
         var bytes = 0, haveB = 0;
-        names.forEach(function (n) { bytes += l.packs[n].size; if (todo.indexOf(n) < 0) haveB += l.packs[n].size; });
-        var stats = function (st) { return { status: st, have: names.length - todo.length, total: names.length, haveBytes: haveB, bytes: bytes }; };
+        names.forEach(function (n) { bytes += l.packs[n].size; if (lack.indexOf(n) < 0) haveB += l.packs[n].size; });
+        var stats = function (st) { return { status: st, have: names.length - lack.length, total: names.length, haveBytes: haveB, bytes: bytes }; };
         var gone = Object.keys(local).filter(function (n) { return !l.packs[n]; });
         if (!todo.length && !gone.length) return stats('same');
         if (todo.length && !(opt && opt.manual) && (!autoAllowed() || (opt && opt.allowed === false))) return stats('pending');
         return caches.open(PHC).then(function (c) {
           var step = Promise.all(gone.map(function (n) {                 // packs no longer listed: their photos go
-            return Promise.all((local[n].names || []).map(function (x) { return c.delete(phKey(x)); })).then(function () { delete local[n]; });
+            return Promise.all((local[n].names || []).map(function (x) { return c.delete(phKey(x)); })).then(function () { delete local[n]; return kv('readwrite', function (st) { var q = st.get('phpacks'); q.onsuccess = function () { var v = q.result || {}; delete v[n]; st.put(v, 'phpacks'); }; return null; }); });
           }));
           todo.forEach(function (n, i) {
             step = step.then(function () {
               told = true;
-              return phFetch(base, cfg, n).then(function (r) {
-                if (!r.ok) throw new Error('photo pack HTTP ' + r.status);
-                var size = l.packs[n].size;
-                if (BC) BC.postMessage({ t: 'phprog', pack: i + 1, packs: todo.length, got: haveB, bytes: bytes });
-                return readBodyPh(r, haveB, bytes);
-              }).then(function (buf) {
-                var items = phSplit(buf), old = local[n] && local[n].names || [];
-                return Promise.all(items.map(function (it) {
-                  return c.put(phKey(it.name), new Response(it.bytes, { headers: { 'Content-Type': 'application/octet-stream' } }));
-                })).then(function () {
-                  var now = items.map(function (it) { return it.name; });
-                  return Promise.all(old.filter(function (x) { return now.indexOf(x) < 0; }).map(function (x) { return c.delete(phKey(x)); })).then(function () {
-                    local[n] = { etag: l.packs[n].etag, names: now };
-                    haveB += l.packs[n].size;
-                    return put('phpacks', local);
-                  });
-                });
-              });
+              if (BC) BC.postMessage({ t: 'phprog', pack: i + 1, packs: todo.length, got: haveB, bytes: bytes });
+              return takePack(base, cfg, n, l.packs[n].etag, haveB, bytes).then(function () { local[n] = { etag: l.packs[n].etag }; haveB += l.packs[n].size; });
             });
           });
           return step.then(function () {
-            if (BC) BC.postMessage({ t: 'phprog', done: true, got: haveB, bytes: bytes });
+            if (BC) BC.postMessage(only && lack.length > todo.length ? { t: 'phprog', part: true } : { t: 'phprog', done: true, got: haveB, bytes: bytes });
             var r = stats('new'); r.have = names.filter(function (n) { return local[n] && local[n].etag === l.packs[n].etag; }).length; r.haveBytes = haveB;
             return r;
           });
@@ -580,6 +601,7 @@
       if (BC && told) BC.postMessage({ t: 'phprog', done: true, err: String(e && e.message || e) });
       return { status: 'err', err: String(e && e.message || e) };
     });
+    if (opt && opt.only) { onlyRun[opt.only] = run; run.then(function () { delete onlyRun[opt.only]; }); }
     if (!(opt && opt.only)) { phRunning = run; phManual = !!(opt && opt.manual); run.then(function () { phRunning = null; }); }
     return run;
   }

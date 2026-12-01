@@ -437,6 +437,11 @@
     });
   }
   /* access given: the first data, then the page with Open and Install */
+  /* r33: the list of the photos (a small request) is here before the data page opens for the first time: then the page knows that
+     photos come and never says "Photos open in the Live app" (the user's question of 01.12); the photos themselves come later */
+  function phList() {
+    return Promise.race([MSCR.phSync(location.href, { allowed: false }).catch(function () {}), new Promise(function (res) { setTimeout(res, 5000); })]);
+  }
   function gData() {
     var autoNet = MSCR.autoAllowed();
     if (autoNet && !cur) { msg(T.dl); prog(3); dlOn = true; }
@@ -444,7 +449,7 @@
       dlOn = false; prog(null);
       if (!r) return MSCR.get('last').then(function (l) { msg(T.dlErr + (l && l.err || ''), 'err'); });
       if (autoNet) msg('');
-    }).then(load).then(function () {
+    }).then(phList).then(load).then(function () {
       render();
       if (cfg && IOS && !STANDALONE && !later()) hintOpen();
     });
@@ -515,7 +520,7 @@
       if (cfg && !cur && cfg.src) {          // automatic mode, first data (r17: on mobile data only a look, the tap downloads)
         var autoNet = MSCR.autoAllowed();
         if (autoNet) { msg(T.dl); prog(3); dlOn = true; }
-        return MSCR.checkAndRecord(location.href).then(function (r) { dlOn = false; prog(null); if (!r) return MSCR.get('last').then(function (l) { msg(T.dlErr + (l && l.err || ''), 'err'); }); if (autoNet) msg(''); }).then(load);
+        return MSCR.checkAndRecord(location.href).then(function (r) { dlOn = false; prog(null); if (!r) return MSCR.get('last').then(function (l) { msg(T.dlErr + (l && l.err || ''), 'err'); }); if (autoNet) msg(''); }).then(phList).then(load);
       }
     }).then(function () {
       /* straight to the data, unless the person came here to update, or just opened the access link in a browser tab */
