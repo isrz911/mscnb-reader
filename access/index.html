@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="robots" content="noindex,nofollow">
-<title>Access</title>
+<title>Owner panel</title>
 <!-- The owner's page (01.12.2026, functions/gate/[[path]].js): who asked for access, who has it, what was opened. It holds no
      secret: it works only in a browser that was set up as the owner's. Everything other people typed is shown as text only. -->
 <style>
@@ -29,7 +29,7 @@
 </style>
 </head>
 <body>
-<header><b>Access</b><span id="who"></span><nav id="nav"></nav></header>
+<header><b>Owner panel</b><span id="who"></span><nav id="nav"></nav></header>
 <div id="msg" class="hide" role="status"></div>
 <main id="main"></main>
 <script>
@@ -181,7 +181,7 @@
   function load() { return call('list', { log: 500 }).then(function (r) { D = r; if (document.activeElement && /INPUT|TEXTAREA/.test(document.activeElement.tagName) && TAB === 'set') return; draw(); }); }
   function setup() {
     var m = $('main'), n = el('input'), s = el('input'); m.textContent = ''; s.type = 'password'; s.autocomplete = 'off'; n.value = 'Owner';
-    add(m, el('h2', '', 'Set up this browser as the owner’s'), add(el('label', '', 'Name of this device'), n), add(el('label', '', 'Start secret (works once)'), s), (function () {
+    add(m, el('h2', '', 'Set up this browser as the owner’s'), el('p', 'm', 'Already set up, and still asked? Then it was done in another place. On an iPhone, Safari, the QR scanner, a window inside another app and an icon on the Home Screen keep their data apart: open the panel where it was set up, or enter a new start secret here.'), add(el('label', '', 'Name of this device'), n), add(el('label', '', 'Start secret (works once)'), s), (function () {
       var b = el('button', 'x p', 'Set up');
       b.onclick = function () {
         b.disabled = true;

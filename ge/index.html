@@ -193,6 +193,7 @@
     gOffH: 'Accesso chiuso', gOffT: 'L’accesso di questo dispositivo è stato chiuso e i dati sono stati rimossi.', gAsk: 'Chiedi di nuovo l’accesso',
     gDupH: 'Accesso sospeso', gDupT: 'La chiave di questo dispositivo è stata usata in due posti. I dati tornano quando il responsabile conferma di nuovo questo dispositivo. Numero:', gCheck: 'Controlla ora',
     gLeaseH: 'Collegati una volta', gLeaseT: 'Questo dispositivo non si collega da molto tempo. Collegalo a Internet: i dati si aprono subito dopo il controllo.',
+    gMailH: 'E-mail non inviata', gMailT: 'Ora non possiamo mandare il codice a {m}. Invia la richiesta senza codice: il responsabile la conferma con te per telefono.', gMailB: 'Invia la richiesta senza codice',
     gFoot: 'Nome, e-mail, dispositivo e orari di apertura vengono registrati per il responsabile dei dati.',
     gE: { domain: 'Questo indirizzo non è ammesso. Usa l’e-mail di lavoro.', slow: 'Troppi codici richiesti. Riprova tra un’ora.', no: 'L’accesso per questo indirizzo è chiuso.', bad: 'Controlla l’indirizzo e il nome.',
       mail: 'Non è stato possibile mandare l’e-mail. Riprova, oppure tocca “L’e-mail non arriva”.', code: 'Codice errato. Tentativi rimasti: {n}.', late: 'Il codice non vale più. Chiedine uno nuovo.', net: 'Nessun collegamento. Riprova.', unknown: 'Questa richiesta non c’è più. Chiedi di nuovo l’accesso.', sent: 'Nuovo codice inviato.' }
@@ -227,6 +228,7 @@
     gOffH: 'Access closed', gOffT: 'Access for this device was closed and the data was removed.', gAsk: 'Ask for access again',
     gDupH: 'Access on hold', gDupT: 'The key of this device was used in two places. The data comes back when the owner confirms this device again. Number:', gCheck: 'Check now',
     gLeaseH: 'Connect once', gLeaseT: 'This device has not been online for a long time. Connect it to the Internet: the data opens right after the check.',
+    gMailH: 'No e-mail sent', gMailT: 'We cannot send the code to {m} right now. Send the request without a code: the owner confirms it with you by phone.', gMailB: 'Send the request without a code',
     gFoot: 'Your name, e-mail, device and the times you open the data are recorded for the owner of the data.',
     gE: { domain: 'This address is not allowed. Use your work e-mail.', slow: 'Too many codes were asked for. Try again in an hour.', no: 'Access for this address is closed.', bad: 'Check the address and the name.',
       mail: 'The e-mail could not be sent. Try again, or tap “No e-mail came”.', code: 'Wrong code. Tries left: {n}.', late: 'This code is no longer valid. Ask for a new one.', net: 'No connection. Try again.', unknown: 'This request is gone. Ask for access again.', sent: 'New code sent.' }
@@ -389,12 +391,12 @@
     g = g || {}; gMode = mode; clearTimeout(gTimer);
     ['c-setup', 'c-data', 'c-upd', 'c-install', 'c-forget'].forEach(function (x) { show(x, false); });
     show('c-gate', true);
-    var h = { form: T.gH, code: T.gH, wait: T.gWaitH, off: T.gOffH, dup: T.gDupH, lease: T.gLeaseH }, t = { form: T.gT, code: fill(T.gCodeT, { m: g.mail || '' }), wait: T.gWaitT, off: T.gOffT, dup: T.gDupT, lease: T.gLeaseT };
+    var h = { form: T.gH, code: T.gH, mail: T.gMailH, wait: T.gWaitH, off: T.gOffH, dup: T.gDupH, lease: T.gLeaseH }, t = { form: T.gT, code: fill(T.gCodeT, { m: g.mail || '' }), mail: fill(T.gMailT, { m: g.mail || '' }), wait: T.gWaitT, off: T.gOffT, dup: T.gDupT, lease: T.gLeaseT };
     $('g-h').textContent = h[mode]; $('g-t').textContent = t[mode];
-    show('g-form', mode === 'form'); show('g-code-f', mode === 'code'); show('g-more', mode === 'code');
+    show('g-form', mode === 'form'); show('g-code-f', mode === 'code'); show('g-more', mode === 'code' || mode === 'mail'); show('g-nomail', mode === 'code');
     show('g-num', mode === 'wait' || mode === 'dup'); $('g-num').textContent = g.num || '';
-    show('g-act', mode === 'off' || mode === 'dup' || mode === 'lease'); $('g-act').textContent = mode === 'off' ? T.gAsk : T.gCheck;
-    $('g-foot').textContent = mode === 'wait' ? T.gWaitF : mode === 'form' || mode === 'code' ? T.gFoot : '';
+    show('g-act', mode === 'off' || mode === 'dup' || mode === 'lease' || mode === 'mail'); $('g-act').textContent = mode === 'off' ? T.gAsk : mode === 'mail' ? T.gMailB : T.gCheck;
+    $('g-foot').textContent = mode === 'wait' ? T.gWaitF : mode === 'form' || mode === 'code' || mode === 'mail' ? T.gFoot : '';
     if (mode === 'wait') gTimer = setTimeout(gLook, 8000);
     if (mode === 'code') $('g-code').focus();
   }
@@ -407,7 +409,7 @@
         if (r.st === 'unknown') { return MSCR.gateWipe('unknown').then(function () { gView('form'); gErr('unknown'); }); }
         if (r.st === 'none') gView('form');
         else if (r.st === 'off') gView('off');
-        else if (['code', 'wait', 'dup'].indexOf(r.st) >= 0) { if (gMode !== r.st || r.st !== 'code') gView(r.st, g); }
+        else if (['code', 'wait', 'dup'].indexOf(r.st) >= 0) { if (!(r.st === 'code' && (gMode === 'code' || gMode === 'mail'))) gView(r.st, g); }
       });
     }, function () {
       if (gMode === 'dup' || gMode === 'lease') gErr('net');
@@ -432,7 +434,7 @@
       var hold = Q.get('hold');
       if (cfg && (hold === 'dup' || hold === 'lease')) { gView(hold, a[0]); return gLook(); }
       if (cfg) return false;
-      if (a[0] && a[0].st) { gView(a[0].st === 'code' || a[0].st === 'mail' ? 'code' : 'wait', a[0]); return gLook(); }
+      if (a[0] && a[0].st) { gView(a[0].st === 'code' || a[0].st === 'mail' ? a[0].st : 'wait', a[0]); return gLook(); }
       gView(a[1] && a[1].why === 'off' ? 'off' : 'form');
     });
   }
@@ -450,7 +452,7 @@
       var mail = $('g-mail').value.trim().toLowerCase();
       gDo(MSCR.gateStart(GATE, mail, $('g-name').value.trim(), IT ? 'it' : 'en', gUa()), function (r) {
         MSCR.del('gone');
-        if (r.st === 'code' || r.st === 'mail') { $('g-code').value = ''; gView('code', { mail: mail }); if (r.st === 'mail') gErr('mail'); return; }
+        if (r.st === 'code' || r.st === 'mail') { $('g-code').value = ''; gView(r.st, { mail: mail }); return; }
         if (r.st === 'wait') return gLook();
         if (r.st === 'off' || r.st === 'no' && r.did) return MSCR.gateWipe('off').then(function () { gView('form'); gErr('no'); });
         gErr(r.st);
@@ -465,11 +467,12 @@
       });
     };
     $('g-code').oninput = function () { var v = this.value.replace(/\D/g, '').slice(0, 6); if (v !== this.value) this.value = v; };
-    $('g-again').onclick = function () { gDo(MSCR.gateSay(GATE, 'again'), function (r) { gErr(r.st === 'code' ? 'sent' : r.st); }); };
+    $('g-again').onclick = function () { gDo(MSCR.gateSay(GATE, 'again'), function (r) { if (r.st === 'code' || r.st === 'mail') return MSCR.get('gate').then(function (g) { gView(r.st, g || {}); if (r.st === 'code') gErr('sent'); }); gErr(r.st); }); };
     $('g-nomail').onclick = function () { gDo(MSCR.gateSay(GATE, 'nomail'), function (r) { return r.st === 'wait' ? gLook() : gErr(r.st); }); };
     $('g-other').onclick = function () { gDo(MSCR.gateWipe('other'), function () { gView('form'); }); };
     $('g-act').onclick = function () {
       if (gMode === 'off') { MSCR.del('gone'); gView('form'); return; }
+      if (gMode === 'mail') { $('g-nomail').onclick(); return; }
       gDo(gLook(), function () {});
     };
     if (MSCR.BC && bcI) bcI.addEventListener('message', function (e) { if (e.data && e.data.t === 'gone' && e.data.why === 'off' && gMode !== 'form') { cfg = null; gView('off'); } });
