@@ -205,14 +205,14 @@
   }
   /* r33 (the user, 01.12: "the data is up to date, and the photos are not, and nothing says so"): photos that are not all here are
      always shown on the badge, they go on by themselves, and the words in the photo area say what is really going on */
-  var phSeen = 0, phTry = 0, phHull = '';
+  var phSeen = 0, phTry = 0, phHold = 0;
   function phLeft(s) { var p = s && s.ph; return p && p.have < p.total ? p : null; }
   function online() { return navigator.onLine !== false; }
   function phNum(p) { return mbs(p.haveBytes) + ' / ' + mbs(p.bytes) + ' MB'; }
   function phHullNow() { try { return String(window.__DM.ST.hull || ''); } catch (e) { return ''; } }
   function phGo() {                                                            // goes on by itself, where downloads are allowed by themselves
     if (!S || !phLeft(S) || !S.auto || !netAllowed() || !online() || document.hidden) return;
-    if (Date.now() - phSeen < 15000 || Date.now() - phTry < 25000) return;
+    if (Date.now() - phSeen < 15000 || Date.now() - phTry < 25000 || Date.now() < phHold) return;
     phTry = Date.now();
     fetch('state.json?ph=1&net=1&first=' + encodeURIComponent(phHullNow()), { cache: 'no-store' }).catch(function () {});
   }
@@ -305,11 +305,14 @@
       : (IT ? 'Le foto si stanno scaricando. Appariranno qui da sole.' : 'The photos are being downloaded. They show here by themselves.');
     var p = phLeft(S);
     if (p && online() && !phWaiting(S)) say += ' ' + phNum(p);
+    var say0 = say;
     [].forEach.call(document.querySelectorAll('iframe'), function (f) {
       try {
+        say = say0;
         [].forEach.call(f.contentDocument.querySelectorAll('#empty span, #strip .hint'), function (n) { if (/Live app/.test(n.textContent) || (n.__msc && n.textContent !== say)) { n.__msc = 1; n.textContent = say; } });
         /* one photo that is not here: the same words; when its pack came, the sheet shows the defect again by itself */
         var w = f.contentWindow, e = f.contentDocument.getElementById('empty');
+        if (phNone(w)) say = IT ? 'Questa foto non è ancora sul server.' : 'This photo is not on the server yet.';
         if (e && /not on this computer yet/.test(e.textContent)) { e.__at = Date.now(); e.__no = (/Photo (\d+) of No (\S+?):/.exec(e.textContent) || [])[0] || ''; e.textContent = e.__no + ' ' + say; e.__own = e.textContent; }
         else if (e && e.__own && e.textContent === e.__own && e.style.display !== 'none') {
           var own = e.__no + ' ' + say; if (own !== e.__own) e.textContent = e.__own = own;
@@ -319,9 +322,15 @@
     });
   }
   /* is the photo here now (its pack is fetched first, if the network allows it)? then the defect is shown again */
+  var noTry = {};
+  function phNone(w) { var d = w && w.cur; return !!d && online() && !phLeft(S) && noTry[location.origin + '/ph/' + d.h + '/' + ('000' + d.n).slice(-4) + '_01.jpg'] >= 3; }
   function phAgain(f, w) {
     var d = w.cur, u = location.origin + '/ph/' + d.h + '/' + ('000' + d.n).slice(-4) + '_01.jpg';
-    fetch(u, { cache: 'no-store' }).then(function (r) { if (r.ok && w.cur === d) w.select(d); else { var e = f.contentDocument.getElementById('empty'); if (e && w.cur === d) e.__own = e.textContent; } }).catch(function () {});
+    fetch(u, { cache: 'no-store' }).then(function (r) {
+      if (r.ok && w.cur === d) { noTry[u] = 0; w.select(d); poll(); return; }
+      noTry[u] = (noTry[u] || 0) + 1; poll();
+      var e = f.contentDocument.getElementById('empty'); if (e && w.cur === d) e.__own = e.textContent;
+    }).catch(function () {});
   }
   setInterval(phWords, 500);
   setInterval(phGo, 5000);
@@ -329,6 +338,7 @@
   function phProg(m) {
     phSeen = Date.now();
     if (m.part) { phBusy = false; phText = ''; phInSheet(null); poll(); return; }   // r33: one pack for the photo on the screen, not all
+    if (m.err && /could not be stored/.test(m.err)) phHold = Date.now() + 600000;     // r34: not again and again
     if (m.done) {
       phBusy = false; phText = '';
       if (m.none) { phInSheet(null); poll(); return; }           // r26: a tap, but there are no photos on the server (any more)

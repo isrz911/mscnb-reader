@@ -11,7 +11,7 @@
    - state.json: what is stored, for bridge.js. */
 importScripts('reader-core.js');
 
-var VER = 'r33';
+var VER = 'r34';
 var PREFIX = 'msc-reader:' + MSCR.SCOPE + ':';
 var SHELL = PREFIX + VER;
 var FILES = ['./', 'reader-core.js', 'bridge.js', 'reader.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
@@ -129,6 +129,7 @@ function servePhoto(name) {
     return servePhoto0(cfg, name);
   }).catch(function () { return new Response('', { status: 404 }); });
 }
+var noPhoto = {};
 function photoOf(cfg, name) {
   if (!cfg.page) return MSCR.phPhoto(name, cfg.k);
   return MSCR.ask('photo', name).then(function (b) { return b ? new Response(b, { headers: { 'Content-Type': 'image/jpeg', 'Cache-Control': 'no-store' } }) : null; });
@@ -139,7 +140,14 @@ function servePhoto0(cfg, name) {
       var pack = MSCR.phPackOf(name);
       if (!pack || !MSCR.autoAllowed() || pageNet === false) return new Response('', { status: 404 });
       return MSCR.phSync(SCOPE.href, { only: pack }).then(function () { return photoOf(cfg, name); }).then(function (r2) {
-        return r2 || new Response('', { status: 404 });
+        if (r2) return r2;
+        /* r34: the list says the pack is here, the photo is not: what is really here? then once more */
+        if (noPhoto[name] && Date.now() - noPhoto[name] < 60000) return new Response('', { status: 404 });
+        noPhoto[name] = Date.now();
+        return MSCR.phVerify(true).then(function () { return MSCR.phSync(SCOPE.href, { only: pack }); }).then(function () { return photoOf(cfg, name); }).then(function (r3) {
+          if (r3) delete noPhoto[name];
+          return r3 || new Response('', { status: 404 });
+        });
       });
     });
 }

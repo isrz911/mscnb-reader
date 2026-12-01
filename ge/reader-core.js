@@ -345,7 +345,7 @@
     return locked(function () { return get('glog').then(function (a) { a = (a || []).slice(-400); a.push(x); return put('glog', a); }); }).catch(function () {});
   }
   /* access closed: the data, the photos and the keys of this device go */
-  var GATEKEYS = ['cur', 'cfg', 'cfgp', 'last', 'seen', 'phlist', 'phpacks', 'dev', 'gate', 'glog', 'maxt'];
+  var GATEKEYS = ['cur', 'cfg', 'cfgp', 'phver', 'last', 'seen', 'phlist', 'phpacks', 'dev', 'gate', 'glog', 'maxt'];
   function gateWipe(why) {
     return Promise.all(GATEKEYS.map(del)).then(function () {
       return self.caches ? caches.delete(PHC) : null;
@@ -528,9 +528,12 @@
       }).then(function (buf) {
         return Promise.all([caches.open(PHC), get('phpacks')]).then(function (a) {
           var c = a[0], items = phSplit(buf), old = a[1] && a[1][n] && a[1][n].names || [];
-          return Promise.all(items.map(function (it) {
-            return c.put(phKey(it.name), new Response(it.bytes, { headers: { 'Content-Type': 'application/octet-stream' } }));
-          })).then(function () {
+          var at = 0, some = function () {                                       // a few at a time
+            if (at >= items.length) return Promise.resolve();
+            var part = items.slice(at, at + 24); at += 24;
+            return Promise.all(part.map(function (it) { return c.put(phKey(it.name), new Response(it.bytes, { headers: { 'Content-Type': 'application/octet-stream' } })); })).then(some);
+          };
+          return some().then(function () {
             var now = items.map(function (it) { return it.name; });
             return Promise.all(old.filter(function (x) { return now.indexOf(x) < 0; }).map(function (x) { return c.delete(phKey(x)); })).then(function () {
               /* read again just before: another pack may have come meanwhile */
@@ -543,6 +546,30 @@
     }
     return packRun[n];
   }
+  /* r34 (01.12.2026, the user's iPhone: "all green", but photos missing): the list says which packs came, the store says which
+     photos are really here. A pack of which a photo is missing is not here: it is taken again and counted as missing. Looked
+     at every 6 hours, after a download, and at once when a photo on the screen is not found (force). Returns how many packs. */
+  var verAt = 0;
+  function phVerify(force) {
+    return get('phver').then(function (v) {
+      if (force ? Date.now() - verAt < 20000 : v && v.r === 1 && Date.now() - v.at < 6 * 3600000) return 0;
+      verAt = Date.now();
+      return caches.open(PHC).then(function (c) { return c.keys(); }).then(function (ks) {
+        var here = {}, cut = (SCOPE + 'ph/').length, bad = 0;
+        ks.forEach(function (k) { here[new URL(k.url).pathname.slice(cut)] = 1; });
+        return kv('readwrite', function (st) {
+          var q = st.get('phpacks');
+          q.onsuccess = function () {
+            var l = q.result || {};
+            Object.keys(l).forEach(function (n) { var ns = l[n].names || []; if (!ns.length || ns.some(function (x) { return !here[x]; })) { delete l[n]; bad++; } });
+            if (bad) st.put(l, 'phpacks');
+            st.put({ at: Date.now(), r: 1, bad: bad }, 'phver');
+          };
+          return null;
+        }).then(function () { if (bad && BC) BC.postMessage({ t: 'phstate', status: 'lost' }); return bad; });
+      });
+    });
+  }
   /* one photo update: list, then the missing or changed packs (or, with opt.only, just that pack). Result
      {status: 'none'|'same'|'new'|'pending'|'err', have, total, haveBytes, bytes, err}; never throws. */
   function phSync(base, opt) {
@@ -553,7 +580,7 @@
        error is shown when the person asked (a tap, a photo being looked at) or a download that had begun broke off. */
     var told = !!(opt && (opt.manual || opt.only));
     if (opt && opt.only && onlyRun[opt.only]) return onlyRun[opt.only];
-    var run = Promise.all([get('cfg'), get('phlist'), get('phpacks')]).then(function (a) {
+    var run = (opt && (opt.only || opt.allowed === false) ? Promise.resolve() : phVerify().catch(function () {})).then(function () { return Promise.all([get('cfg'), get('phlist'), get('phpacks')]); }).then(function (a) {
       var cfg = a[0], list = a[1], local = a[2] || {};
       if (!cfg || !cfg.src || cfg.st) return { status: 'none' };
       return phFetch(base, cfg, '', { etag: list && list.etag }).then(function (r) {
@@ -586,7 +613,8 @@
               return takePack(base, cfg, n, l.packs[n].etag, haveB, bytes).then(function () { local[n] = { etag: l.packs[n].etag }; haveB += l.packs[n].size; });
             });
           });
-          return step.then(function () {
+          return step.then(function () { verAt = 0; return only ? 0 : phVerify(true).catch(function () { return 0; }); }).then(function (lost) {
+            if (lost) throw new Error('photos could not be stored (' + lost + ' packs)');
             if (BC) BC.postMessage(only && lack.length > todo.length ? { t: 'phprog', part: true } : { t: 'phprog', done: true, got: haveB, bytes: bytes });
             var r = stats('new'); r.have = names.filter(function (n) { return local[n] && local[n].etag === l.packs[n].etag; }).length; r.haveBytes = haveB;
             return r;
@@ -626,10 +654,12 @@
   }
   /* one photo for the page: decrypted from its cached blob; null when it is not on this device */
   function phPhoto(name, k) {
-    return caches.open(PHC).then(function (c) { return c.match(phKey(name)); }).then(function (hit) {
-      if (!hit) return null;
-      return hit.arrayBuffer().then(function (buf) { return unpackGz(buf, k); }).then(function (gz) {
-        return new Response(gunzip(gz), { headers: { 'Content-Type': 'image/jpeg', 'Cache-Control': 'no-store' } });
+    return caches.open(PHC).then(function (c) {
+      return c.match(phKey(name)).then(function (hit) {
+        if (!hit) return null;
+        return hit.arrayBuffer().then(function (buf) { return unpackGz(buf, k); }).then(function (gz) {
+          return new Response(gunzip(gz), { headers: { 'Content-Type': 'image/jpeg', 'Cache-Control': 'no-store' } });
+        }, function () { return c.delete(phKey(name)).then(function () { return null; }); });      // r34: stored badly: as if it were not here
       });
     });
   }
@@ -656,7 +686,7 @@
   G.MSCR = { SCOPE: SCOPE, lmTime: lmTime, ageHours: ageHours, unpackGz: unpackGz, gunzip: gunzip, inspect: inspect, parseStampJs: parseStampJs, parseLink: parseLink,
              importFile: importFile, datTag: datTag, pendOf: pendOf, checkSource: checkSource, checkAndRecord: checkAndRecord, stateOf: stateOf,
              tokenOf: tokenOf, autoAllowed: autoAllowed, netType: netType, lastSlot: lastSlot,
-             PHC: PHC, phSync: phSync, phPhoto: phPhoto, phPackOf: phPackOf, phState: phState,
+             PHC: PHC, phSync: phSync, phPhoto: phPhoto, phVerify: phVerify, phPackOf: phPackOf, phState: phState,
              gateStart: gateStart, gateSay: gateSay, gateState: gateState, gateHold: gateHold, gateNote: gateNote, gateWipe: gateWipe, GATEKEYS: GATEKEYS, BC: BC, ask: ask, helper: helper, openPart: openPart,
              get: get, put: put, del: del };
 })(self);
