@@ -25,6 +25,7 @@
   .dev { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 10px; display: flex; justify-content: space-between; gap: 10px; align-items: center; }
   .row { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 10px; padding: 7px 0; border-bottom: 1px solid var(--line); font-size: 14px; overflow-wrap: anywhere; }
   input, textarea { width: 100%; padding: 11px 12px; border: 1px solid #c9c5bb; border-radius: 8px; font: inherit; margin: 4px 0 10px; } label { display: block; font-size: 14px; color: var(--mut); }
+  .qr { display: block; width: min(260px, 100%); background: #fff; margin: 8px 0; } .qr path { fill: #000; } .big { font-size: 34px; font-weight: 700; letter-spacing: .1em; margin: 6px 0; font-variant-numeric: tabular-nums; }
   #msg { position: sticky; top: 0; padding: 10px 16px; background: #fff4d6; color: #4a3500; } .hide { display: none !important; }
 </style>
 </head>
@@ -36,7 +37,7 @@
 (function () {
   'use strict';
   var S = crypto.subtle, TE = new TextEncoder(), $ = function (id) { return document.getElementById(id); };
-  var ME = null, D = null, TAB = 'req', KEYS = {}, PICK = '', ED = { crmge: 'CRM MSC GE', deckmap: 'MSC Deck Map' };
+  var ME = null, D = null, TAB = 'req', KEYS = {}, PICK = '', INV = null, ED = { crmge: 'CRM MSC GE', deckmap: 'MSC Deck Map' };
   function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; }
   function add(p) { for (var i = 1; i < arguments.length; i++) if (arguments[i]) p.appendChild(arguments[i]); return p; }
   function b64u(buf) { var u = new Uint8Array(buf), s = ''; for (var i = 0; i < u.length; i++) s += String.fromCharCode(u[i]); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
@@ -46,6 +47,7 @@
   function db() { return new Promise(function (res, rej) { var q = indexedDB.open('msc-access', 1); q.onupgradeneeded = function () { q.result.createObjectStore('kv'); }; q.onsuccess = function () { res(q.result); }; q.onerror = function () { rej(q.error); }; }); }
   function kv(mode, fn) { return db().then(function (d) { return new Promise(function (res, rej) { var t = d.transaction('kv', mode), q = fn(t.objectStore('kv')); t.oncomplete = function () { res(q && q.result); d.close(); }; t.onerror = t.onabort = function () { rej(t.error); }; }); }); }
   function get(k) { return kv('readonly', function (s) { return s.get(k); }); }
+  function del(k) { return kv('readwrite', function (s) { return s.delete(k); }); }
   function put(k, v) { return kv('readwrite', function (s) { return s.put(v, k); }); }
   /* the key of an edition from the reader of the same site, if the owner uses it in this browser; nothing is created there */
   function fromReader(ed) {
@@ -69,7 +71,7 @@
     return sha(raw).then(function (h) { return S.sign({ name: 'ECDSA', hash: 'SHA-256' }, m.sg, TE.encode('admin|' + op + '|' + time + '|' + h)); }).then(function (sig) {
       return fetch('/gate/admin/' + op, { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json', 'X-Adm': m.id || '', 'X-Time': String(time), 'X-Sig': b64u(sig) }, body: raw });
     }).then(function (r) { return r.json().catch(function () { throw new Error('HTTP ' + r.status); }); }).then(function (j) {
-      if (j.st !== 'ok') throw new Error(j.st === 'time' ? 'the clock of this device is wrong' : j.st === 'no' ? 'this browser is not set up as the owner’s' : 'refused (' + j.st + ')');
+      if (j.st !== 'ok') { var e = new Error(j.st === 'time' ? 'the clock of this device is wrong' : j.st === 'no' ? 'this browser is not set up as the owner’s' : j.st === 'late' ? 'this code is used or older than 10 minutes: make a new one on the panel that works' : 'refused (' + j.st + ')'); e.st = j.st; throw e; }
       return j;
     });
   }
@@ -89,6 +91,67 @@
         .then(function (w) { return { did: did, eph: eph, iv: b64u(iv), wrap: b64u(w) }; });
     });
   }
+  /* one more browser of the owner: everything from the secret in the QR code, which the server never gets */
+  function sub(sec, what) { return S.importKey('raw', unb(sec), 'HKDF', false, ['deriveBits']).then(function (k) { return S.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(32), info: TE.encode('mscnb-add-' + what + '|v1') }, k, 256); }); }
+  function addId(sec) { return sub(sec, 'id').then(function (b) { return hex(b).slice(0, 32); }); }
+  function seal(sec, pubs, pube) { return sub(sec, 'mac').then(function (b) { return S.importKey('raw', b, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']); }).then(function (k) { return S.sign('HMAC', k, TE.encode('join|' + pubs + '|' + pube)); }).then(b64u); }
+  function num4(pubs, pube) { return sha(pubs + '|' + pube).then(function (h) { return ('000' + parseInt(h.slice(0, 8), 16) % 10000).slice(-4); }); }
+  function addKey(sec, id, priv, pub, use) {
+    return Promise.all([sub(sec, 'salt'), S.importKey('raw', unb(pub), { name: 'ECDH', namedCurve: 'P-256' }, false, []).then(function (p) { return S.deriveBits({ name: 'ECDH', public: p }, priv, 256); }).then(function (b) { return S.importKey('raw', b, 'HKDF', false, ['deriveKey']); })])
+      .then(function (a) { return S.deriveKey({ name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(a[0]), info: TE.encode('mscnb-add-v1|' + id) }, a[1], { name: 'AES-GCM', length: 256 }, false, [use]); });
+  }
+  function ecdh(x) { return S.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, x, ['deriveBits']); }
+  function secOf(t) { var m = /^(?:.*#add=)?([A-Za-z0-9_-]{22})$/.exec(String(t || '').trim()); return m ? m[1] : ''; }
+  function uaName() {
+    var u = navigator.userAgent, mac = /Macintosh/.test(u), touch = navigator.maxTouchPoints > 1;
+    return (/iPhone/.test(u) ? 'iPhone' : /iPad/.test(u) || (mac && touch) ? 'iPad' : /Android/.test(u) ? 'Android' : /Windows/.test(u) ? 'Windows' : mac ? 'Mac' : 'Computer') + ', ' +
+      (/ Claude\//.test(u) ? 'Claude app' : /Edg/.test(u) ? 'Edge' : /SamsungBrowser/.test(u) ? 'Samsung' : /Firefox|FxiOS/.test(u) ? 'Firefox' : /Chrome|CriOS/.test(u) ? 'Chrome' : 'Safari') + (navigator.standalone ? ', Home Screen' : '');
+  }
+  /* a QR code of fixed size (version 5, level L, up to 106 bytes), no library */
+  function qr(text) {
+    var N = 37, data = TE.encode(text), bits = [], cw = [], g = [1], ex = [], lg = [], i, j, k, x = 1;
+    if (data.length > 106) throw new Error('too long for the code');
+    function p(v, n) { for (var q = n - 1; q >= 0; q--) bits.push(v >> q & 1); }
+    p(4, 4); p(data.length, 8); data.forEach(function (b) { p(b, 8); }); p(0, Math.min(4, 864 - bits.length)); while (bits.length % 8) bits.push(0);
+    for (i = 0; i < bits.length; i += 8) cw.push(parseInt(bits.slice(i, i + 8).join(''), 2));
+    for (i = 0; cw.length < 108; i++) cw.push(i % 2 ? 17 : 236);
+    for (i = 0; i < 255; i++) { ex[i] = ex[i + 255] = x; lg[x] = i; x = x << 1 ^ (x > 127 ? 0x11d : 0); }
+    for (i = 0; i < 26; i++) { var h = g.concat([0]); for (j = 0; j < g.length; j++) if (g[j]) h[j + 1] ^= ex[lg[g[j]] + i]; g = h; }
+    var rem = cw.concat(new Array(26).fill(0));
+    for (i = 0; i < 108; i++) { var f = rem[i]; if (f) for (j = 0; j < 27; j++) rem[i + j] ^= g[j] ? ex[lg[g[j]] + lg[f]] : 0; }
+    cw = cw.concat(rem.slice(108));
+    var M = [], R = []; for (i = 0; i < N; i++) { M.push(new Array(N).fill(0)); R.push(new Array(N).fill(0)); }
+    function set(r, c, v) { if (r >= 0 && c >= 0 && r < N && c < N) { M[r][c] = v ? 1 : 0; R[r][c] = 1; } }
+    [[3, 3], [3, N - 4], [N - 4, 3]].forEach(function (a) { for (i = -4; i <= 4; i++) for (j = -4; j <= 4; j++) { k = Math.max(Math.abs(i), Math.abs(j)); set(a[0] + i, a[1] + j, k !== 2 && k !== 4); } });
+    for (i = 8; i < N - 8; i++) { set(6, i, i % 2 === 0); set(i, 6, i % 2 === 0); }
+    for (i = -2; i <= 2; i++) for (j = -2; j <= 2; j++) set(30 + i, 30 + j, Math.max(Math.abs(i), Math.abs(j)) !== 1);
+    function fmt(m) {
+      var d = 8 | m, r = d, b; for (b = 0; b < 10; b++) r = r << 1 ^ (r >> 9) * 0x537; var v = (d << 10 | r) ^ 0x5412;
+      function bit(n) { return v >> n & 1; }
+      for (b = 0; b < 6; b++) set(b, 8, bit(b)); set(7, 8, bit(6)); set(8, 8, bit(7)); set(8, 7, bit(8)); for (b = 9; b < 15; b++) set(8, 14 - b, bit(b));
+      for (b = 0; b < 8; b++) set(8, N - 1 - b, bit(b)); for (b = 8; b < 15; b++) set(N - 15 + b, 8, bit(b)); set(N - 8, 8, 1);
+    }
+    fmt(0);
+    var n = 0, up = true, total = cw.length * 8;
+    for (var c = N - 1; c > 0; c -= 2) { if (c === 6) c = 5; for (i = 0; i < N; i++) { var r = up ? N - 1 - i : i; for (j = 0; j < 2; j++) if (!R[r][c - j]) { M[r][c - j] = n < total ? cw[n >> 3] >> (7 - n % 8) & 1 : 0; n++; } } up = !up; }
+    var MASK = [function (r, c) { return (r + c) % 2; }, function (r) { return r % 2; }, function (r, c) { return c % 3; }, function (r, c) { return (r + c) % 3; }, function (r, c) { return (Math.floor(r / 2) + Math.floor(c / 3)) % 2; }, function (r, c) { return r * c % 2 + r * c % 3; }, function (r, c) { return (r * c % 2 + r * c % 3) % 2; }, function (r, c) { return ((r + c) % 2 + r * c % 3) % 2; }];
+    var D0 = M.map(function (q) { return q.slice(); }), R0 = R.map(function (q) { return q.slice(); }), best = null, low = 1e9;
+    MASK.forEach(function (fn, m) {
+      M = D0.map(function (row, r) { return row.map(function (v, c) { return R0[r][c] ? v : v ^ (fn(r, c) === 0 ? 1 : 0); }); }); fmt(m);
+      var s = 0, dark = 0, r, c;
+      function line(at) { var run = 1, l = ''; for (var q = 0; q < N; q++) { l += at(q); if (q && at(q) === at(q - 1)) { run++; if (run === 5) s += 3; else if (run > 5) s++; } else run = 1; } for (q = 0; q + 11 <= N; q++) { var w = l.substr(q, 11); if (w === '10111010000' || w === '00001011101') s += 40; } }
+      for (r = 0; r < N; r++) { line(function (q) { return M[r][q]; }); line(function (q) { return M[q][r]; }); for (c = 0; c < N; c++) { dark += M[r][c]; if (r && c && M[r][c] === M[r - 1][c] && M[r][c] === M[r][c - 1] && M[r][c] === M[r - 1][c - 1]) s += 3; } }
+      s += Math.floor(Math.abs(dark * 20 - N * N * 10) / (N * N)) * 10;
+      if (s < low) { low = s; best = M; }
+    });
+    return best;
+  }
+  function qrSvg(text) {
+    var M = qr(text), d = '', ns = 'http://www.w3.org/2000/svg', s = document.createElementNS(ns, 'svg'), p = document.createElementNS(ns, 'path');
+    M.forEach(function (row, r) { row.forEach(function (v, c) { if (v) d += 'M' + (c + 4) + ' ' + (r + 4) + 'h1v1h-1z'; }); });
+    s.setAttribute('viewBox', '0 0 45 45'); s.setAttribute('shape-rendering', 'crispEdges'); s.setAttribute('class', 'qr'); s.setAttribute('role', 'img'); s.setAttribute('aria-label', 'QR code for the new browser'); p.setAttribute('d', d); s.appendChild(p);
+    return s;
+  }
   function two(n) { return (n < 10 ? '0' : '') + n; }
   function when(t) { if (!t) return 'never'; var d = new Date(t), n = new Date(), day = d.toDateString() === n.toDateString() ? 'today' : two(d.getDate()) + '.' + two(d.getMonth() + 1); return day + ' ' + two(d.getHours()) + ':' + two(d.getMinutes()); }
   function btn(text, cls, fn, ask) {
@@ -97,7 +160,7 @@
     return b;
   }
   var EV = { code: 'asked for a code', proved: 'mailbox proved', nomail: 'no e-mail came, asks anyway', allow: 'access given', 'allow-again': 'device confirmed again', deny: 'refused', off: 'device closed', block: 'person closed', unblock: 'person opened again', expect: 'expected',
-    refused: 'refused', badcode: 'wrong code', mailerr: 'the e-mail could not be sent', data: 'took new data', open: 'opened', 'open-off': 'opened without network', dup: 'DEVICE KEY IN TWO PLACES', policy: 'rules changed', 'admin-new': 'owner’s browser added', 'admin-refused': 'owner’s page: wrong start secret' };
+    refused: 'refused', badcode: 'wrong code', mailerr: 'the e-mail could not be sent', data: 'took new data', open: 'opened', 'open-off': 'opened without network', dup: 'DEVICE KEY IN TWO PLACES', policy: 'rules changed', 'admin-new': 'owner’s browser added', 'admin-refused': 'owner’s page: refused', 'admin-invite': 'code for one more owner’s browser', 'admin-off': 'owner’s browser removed' };
   function devRow(x, btns) {
     var l = el('div'); add(l, el('div', '', x.ua || 'device'), el('div', 'm', x.num + '  ·  ' + ED[x.ed] + '  ·  ' + (x.st === 'ok' ? 'last look ' + when(x.seen) + (x.land ? ', ' + x.land : '') : x.st === 'dup' ? 'on hold: key in two places' : x.st === 'off' ? 'closed' : x.st === 'no' ? 'refused' : x.st)));
     return add(el('div', 'dev'), l, add.apply(null, [el('div', 'b')].concat(btns)));
@@ -142,6 +205,8 @@
       });
     },
     set: function (m) {
+      owners(m);
+      m.appendChild(el('h2', '', 'E-mails'));
       m.appendChild(el('p', 'm', 'Last e-mail sent: ' + when(D.mail.ok)));
       m.appendChild(add(el('div', 'b'), btn('Send a test e-mail to me', '', function () { return call('mailtest').then(function (r) { if (!r.sent) throw new Error('the e-mail could not be sent'); say('Sent. Look into the mailbox.'); }); })));
       var dom = el('textarea'); dom.rows = 4; dom.value = D.policy.domains.join('\n'); var days = el('input'); days.type = 'number'; days.min = 1; days.max = 365; days.value = D.policy.lease;
@@ -165,6 +230,55 @@
       }));
     }
   };
+  /* the owner's browsers: which ones, one more, remove */
+  function owners(m) {
+    m.appendChild(el('h2', '', 'Owner’s browsers'));
+    var box = el('div', 'c'); m.appendChild(box);
+    (D.admins || []).forEach(function (x, i) {
+      var l = el('div'); add(l, el('div', '', x.name + (x.id === D.me ? '  ·  this browser' : '')), el('div', 'm', 'added ' + when(x.since)));
+      var r = add(el('div', 'dev'), l, x.id === D.me ? null : add(el('div', 'b'), btn('Remove', 'd', function () { return call('drop', { aid: x.id }); }, 'Remove ' + x.name + ', added ' + when(x.since) + '? It can no longer allow or close anything. A browser you still need would have to be added again.')));
+      if (!i) r.style.cssText = 'border:0;margin:0;padding:0'; box.appendChild(r);
+    });
+    if (INV && INV.till < Date.now()) INV = null;
+    var c = el('div', 'c');
+    if (!INV) {
+      box.appendChild(add(el('div', 'b'), btn('Add another browser', 'p', function () {
+        var sec = b64u(crypto.getRandomValues(new Uint8Array(16)));
+        return addId(sec).then(function (id) { return call('invite', { id: id }).then(function (r) { INV = { sec: sec, id: id, till: Date.now() + (r.till - r.now), state: 'new' }; }); });
+      })));
+      return;
+    }
+    var cancel = btn(INV.state === 'ask' ? 'Refuse' : 'Cancel', 'd', function () { var id = INV.id; INV = null; return call('uninvite', { id: id }); });
+    if (INV.state === 'ask') {
+      add(c, add(el('div', 'top'), add(el('div'), el('b', '', INV.rec.name), el('div', 'm', INV.rec.ua + (INV.rec.land ? '  ·  ' + INV.rec.land : '')), el('div', INV.good ? 'ok' : 'err', INV.good ? 'Came with the code of this page' : 'NOT the code of this page: refuse it')), el('div', 'num', INV.num)),
+        el('div', 'm', 'Compare the number with the one on the other screen. After Add it can do everything this panel can, and it gets the data keys from here: ' + (Object.keys(ED).filter(function (e) { return KEYS[e]; }).map(function (e) { return ED[e]; }).join(', ') || 'none yet') + '.'));
+      add(c, add(el('div', 'b'), INV.good ? btn('Add this browser', 'p', function () { var v = INV; return give(v).then(function () { INV = null; say('Added: ' + v.rec.name); }); }) : null, cancel));
+    } else {
+      var link = location.origin + '/access/#add=' + INV.sec;
+      add(c, el('b', '', 'Open this on the other device'), qrSvg(link),
+        el('div', 'm', 'iPhone: the Camera app, tap the yellow label, it opens in Safari. For an icon on the Home Screen or another browser: copy the link and paste it there. One browser, until ' + two(new Date(INV.till).getHours()) + ':' + two(new Date(INV.till).getMinutes()) + '. Whoever has this link can ask to become an owner, you decide here: show it to nobody.'),
+        add(el('div', 'b'), copyBtn(link), cancel));
+    }
+    m.appendChild(c);
+  }
+  function give(v) {
+    return ecdh(false).then(function (k) { return Promise.all([S.exportKey('raw', k.publicKey), addKey(v.sec, v.id, k.privateKey, v.rec.pube, 'encrypt')]); }).then(function (a) {
+      var iv = crypto.getRandomValues(new Uint8Array(12));
+      return S.encrypt({ name: 'AES-GCM', iv: iv }, a[1], TE.encode(JSON.stringify(KEYS))).then(function (w) { return call('add', { id: v.id, pubs: v.rec.pubs, pube: v.rec.pube, eph: b64u(a[0]), iv: b64u(iv), wrap: b64u(w) }); });
+    });
+  }
+  function askOwner() {                                                        // while a code is on the screen: did the other browser come
+    var v = INV;
+    if (!v || document.hidden) return;
+    if (v.till < Date.now()) { INV = null; if (TAB === 'set') draw(); return; }
+    if (v.state !== 'new') return;
+    call('invited', { id: v.id }).then(function (r) {
+      if (INV !== v) return;
+      if (r.state === 'gone') { INV = null; if (TAB === 'set') draw(); return; }
+      if (r.state !== 'ask') return;
+      return Promise.all([seal(v.sec, r.pubs, r.pube), num4(r.pubs, r.pube)]).then(function (a) { v.good = a[0] === r.mac; v.num = a[1]; v.rec = r; v.state = 'ask'; TAB = 'set'; draw(); });
+    }).catch(function () {});
+  }
   function draw() {
     var m = $('main'), w = D.devices.filter(function (x) { return x.st === 'wait' || x.st === 'dup'; }).length, n = $('nav');
     m.textContent = ''; n.textContent = ''; $('who').textContent = D.admin;
@@ -178,10 +292,61 @@
     }
     VIEW[TAB](m);
   }
-  function load() { return call('list', { log: 500 }).then(function (r) { D = r; if (document.activeElement && /INPUT|TEXTAREA/.test(document.activeElement.tagName) && TAB === 'set') return; draw(); }); }
+  function load() {
+    return call('list', { log: 500 }).then(function (r) { D = r; if (document.activeElement && /INPUT|TEXTAREA/.test(document.activeElement.tagName) && TAB === 'set') return; draw(); }, function (e) {
+      if (e.st !== 'no' || !ME) throw e;                                       // removed on another panel: nothing of it stays here
+      ME = null; D = null; KEYS = {}; INV = null;
+      return Promise.all([del('me'), del('keys')]).then(function () { $('nav').textContent = ''; $('who').textContent = ''; setup(); say('This browser was removed from the owner’s browsers. The data keys were deleted here.', 'warn'); });
+    });
+  }
+  function copyBtn(link) {
+    var b = el('button', 'x', 'Copy the link');
+    b.onclick = function () { (navigator.clipboard ? navigator.clipboard.writeText(link) : Promise.reject()).then(function () { b.textContent = 'Copied'; }, function () { say('this browser does not let copy', 'warn'); }); };
+    return b;
+  }
+  /* this browser becomes one more of the owner's, with the code of a panel that works */
+  function joinView(sec) {
+    var m = $('main'), n = el('input'), b = el('button', 'x p', 'Connect'); m.textContent = ''; n.value = uaName();
+    add(m, el('h2', '', 'Make this browser one more owner’s panel'),
+      /iPhone|iPad/.test(uaName()) ? el('p', 'c', 'Stay in the place where you will use the panel. A window with “Done” or an X at the top (a scanner, a chat) keeps its data apart: tap the compass there first and connect in Safari. For an icon on the Home Screen: copy the link, open the icon and paste it there.') : null,
+      add(el('label', '', 'Name of this device'), n), add(el('div', 'b'), b, /iPhone|iPad/.test(uaName()) && !navigator.standalone ? copyBtn(location.origin + '/access/#add=' + sec) : null));
+    b.onclick = function () {
+      b.disabled = true; say('');
+      Promise.all([addId(sec), S.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']), ecdh(false)]).then(function (a) {
+        return Promise.all([S.exportKey('raw', a[1].publicKey), S.exportKey('raw', a[2].publicKey)]).then(function (p) {
+          var j = { id: a[0], sec: sec, sg: a[1].privateKey, dh: a[2].privateKey, pubs: b64u(p[0]), pube: b64u(p[1]), name: n.value, at: Date.now() };
+          return seal(sec, j.pubs, j.pube).then(function (mac) { return put('join', j).then(function () { return call('join', { id: j.id, pubs: j.pubs, pube: j.pube, name: n.value, ua: uaName() + ', ' + screen.width + '×' + screen.height, mac: mac }, { sg: j.sg }); }); })
+            .then(function () { history.replaceState(null, '', location.pathname); waitView(j); });
+        });
+      }).catch(function (e) { say(e.message, 'warn'); b.disabled = false; return del('join'); });
+    };
+  }
+  function waitView(j) {
+    var m = $('main'), n = el('div', 'big'), busy = false, t; m.textContent = '';
+    add(m, el('h2', '', 'Now on the panel that works'), el('p', '', 'It shows this browser with the same number. Press “Add this browser” there:'), n, el('p', 'm', 'Leave this page open, it goes on by itself.'));
+    num4(j.pubs, j.pube).then(function (x) { n.textContent = x; });
+    function stop(text) { clearInterval(t); del('join').then(function () { history.replaceState(null, '', location.pathname); setup(); say(text, 'warn'); }); }
+    function look() {
+      if (busy) return; busy = true;
+      call('joined', { id: j.id }, { sg: j.sg }).then(function (r) {
+        if (r.state === 'gone') return stop('The code is too old or was cancelled: make a new one on the panel that works.');
+        if (r.state !== 'ok') return;
+        clearInterval(t);
+        return sha(j.pubs).then(function (h) { return addKey(j.sec, j.id, j.dh, r.eph, 'decrypt').then(function (k) { return S.decrypt({ name: 'AES-GCM', iv: unb(r.iv) }, k, unb(r.wrap)); }).then(function (u) {
+          var keys = JSON.parse(new TextDecoder().decode(u)), me = { id: h.slice(0, 24), sg: j.sg, pubs: j.pubs };
+          return put('keys', keys).then(function () { return put('me', me); }).then(function () { ME = me; KEYS = keys; return call('joined', { id: j.id, done: 1 }, { sg: j.sg }).catch(function () {}); }).then(function () { return del('join'); }).then(load)
+            .then(function () { say('Done: this browser is one of the owner’s now.' + (KEYS.crmge || KEYS.deckmap ? '' : ' The data keys are not here yet: Settings.')); });
+        }); });
+      }).catch(function (e) { if (e.st === 'no') stop('This browser was refused.'); else say(e.message, 'warn'); }).then(function () { busy = false; });
+    }
+    t = setInterval(look, 2000); look();
+  }
   function setup() {
-    var m = $('main'), n = el('input'), s = el('input'); m.textContent = ''; s.type = 'password'; s.autocomplete = 'off'; n.value = 'Owner';
-    add(m, el('h2', '', 'Set up this browser as the owner’s'), el('p', 'm', 'Already set up, and still asked? Then it was done in another place. On an iPhone, Safari, the QR scanner, a window inside another app and an icon on the Home Screen keep their data apart: open the panel where it was set up, or enter a new start secret here.'), add(el('label', '', 'Name of this device'), n), add(el('label', '', 'Start secret (works once)'), s), (function () {
+    var m = $('main'), n = el('input'), s = el('input'); m.textContent = ''; s.type = 'password'; s.autocomplete = 'off'; n.value = uaName();
+    var l = el('input'), lb = el('button', 'x p', 'Next'); l.autocapitalize = 'off'; l.spellcheck = false; l.autocomplete = 'off'; l.placeholder = location.origin + '/access/#add=…';
+    lb.onclick = function () { var sec = secOf(l.value); say(''); if (!sec) return say('this is not a link of the panel', 'warn'); joinView(sec); };
+    add(m, el('h2', '', 'Set up this browser as the owner’s'), el('p', 'm', 'Already set up, and still asked? Then it was done in another place. On an iPhone, Safari, the QR scanner, a window inside another app and an icon on the Home Screen keep their data apart: open the panel where it was set up, or add this place here.'),
+      add(el('label', '', 'Link from a panel that works (its Settings, Add another browser)'), l), lb, el('h2', '', 'Or, when no panel works, with a start secret'), add(el('label', '', 'Name of this device'), n), add(el('label', '', 'Start secret (works once)'), s), (function () {
       var b = el('button', 'x p', 'Set up');
       b.onclick = function () {
         b.disabled = true;
@@ -192,13 +357,20 @@
       return b;
     })());
   }
-  Promise.all([get('me'), get('keys')]).then(function (a) {
+  Promise.all([get('me'), get('keys'), get('join')]).then(function (a) {
+    var sec = /#add=/.test(location.hash) ? secOf(location.hash) : '', j = a[2];
     ME = a[0]; KEYS = a[1] || {};
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(function () {});
-    return ME ? load() : setup();
+    if (ME && sec) { history.replaceState(null, '', location.pathname); return load().then(function () { if (ME) say('This browser is already one of the owner’s. Open the code on the other device.'); }); }
+    if (ME) return load();
+    if (j && Date.now() - j.at < 1200000 && (!sec || sec === j.sec)) return waitView(j);
+    return sec ? joinView(sec) : setup();
   }).catch(function (e) { say(e.message, 'warn'); });
   /* a new request shows by itself while the page is open */
   setInterval(function () { if (ME && D && !document.hidden && TAB === 'req' && !(document.activeElement && /INPUT|TEXTAREA/.test(document.activeElement.tagName))) load().catch(function () {}); }, 20000);
+  setInterval(askOwner, 2500);
+  document.addEventListener('visibilitychange', askOwner);
+  window.addEventListener('hashchange', function () { if (/#add=/.test(location.hash)) location.reload(); });
 })();
 </script>
 </body>

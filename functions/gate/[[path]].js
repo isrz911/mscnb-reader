@@ -14,12 +14,18 @@
      POST /gate/<ed>/nomail {did, sig}                              -> {st: wait}        (no mail came: the owner decides)
      POST /gate/<ed>/state  {did, n, log, need, sig}                -> {st: code|wait|ok|off|dup|unknown, n, t, exp, lease, wrap}
      GET  /gate/<ed>/data[/ph[/<pack>]]   X-Dev, X-Ticket           -> as functions/data
-     POST /gate/admin/<op>  X-Adm, X-Time, X-Sig                    -> reg, list, allow, deny, off, block, unblock, expect, policy, log
+     POST /gate/admin/<op>  X-Adm, X-Time, X-Sig                    -> reg, list, allow, deny, off, block, unblock, expect, policy, log,
+                                                                       invite, invited, add, uninvite, join, joined, drop
 
    "n" changes at every look: a copy of the whole browser profile on another computer soon presents an old "n" and both are
-   stopped (dup) until the owner allows the device again. One lost answer is no reason (the n before is accepted once). */
+   stopped (dup) until the owner allows the device again. One lost answer is no reason (the n before is accepted once).
+
+   One more browser for the owner (01.12.2026): a working panel makes a secret and shows it as a QR code (in the part of the
+   address after "#", which never comes here); here is only the number made of it (id). The new browser sends its public keys
+   with a seal made with the secret (mac), the panel checks the seal and the owner presses Add; the data keys go over wrapped
+   for that browser, with the secret mixed in, and are deleted here as soon as they were taken. 10 minutes, one browser. */
 const HDR = { 'Cache-Control': 'no-store, private', 'X-Robots-Tag': 'noindex, nofollow', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff' };
-const TICKET = 15 * 60 * 1000, CODE_LIFE = 15 * 60 * 1000, HOUR = 3600000;
+const TICKET = 15 * 60 * 1000, CODE_LIFE = 15 * 60 * 1000, HOUR = 3600000, INVITE = 10 * 60 * 1000;
 /* The mail domains that may ask: first from the setting GATE_DOMAINS ("a.com b.com"), then as saved on the owner's page. Per person at
    most two devices, one mobile (iPhone, iPad, Android) and one computer (Windows, Mac): a new one that is allowed closes the one
    before of the same kind. */
@@ -80,6 +86,7 @@ function schema(db) {
     'CREATE INDEX IF NOT EXISTS log_at ON log (at)', 'CREATE INDEX IF NOT EXISTS log_ev ON log (ev, at)',
     'CREATE TABLE IF NOT EXISTS admins (id TEXT PRIMARY KEY, name TEXT, pubs TEXT, since INTEGER)',
     'CREATE TABLE IF NOT EXISTS policy (k TEXT PRIMARY KEY, v TEXT)',
+    'CREATE TABLE IF NOT EXISTS invites (id TEXT PRIMARY KEY, adm TEXT, made INTEGER, st TEXT, name TEXT, ua TEXT, land TEXT, pubs TEXT, pube TEXT, mac TEXT, eph TEXT, iv TEXT, wrap TEXT)',
   ].map((s) => db.prepare(s))).catch((e) => { ready = null; throw e; });
   return ready;
 }
@@ -240,6 +247,7 @@ async function data(c, rest) {
 async function admin(c, op, raw) {
   let b;
   try { b = JSON.parse(raw || '{}'); } catch (e) { return J({ st: 'bad' }, 400); }
+  if (!b || typeof b !== 'object') return J({ st: 'bad' }, 400);
   const time = +(c.request.headers.get('X-Time') || 0), sig = c.request.headers.get('X-Sig') || '', aid = c.request.headers.get('X-Adm') || '';
   const text = 'admin|' + op + '|' + time + '|' + (await sha(raw || '{}'));
   if (Math.abs(c.now - time) > 5 * 60000) return J({ st: 'time' }, 403);
@@ -253,16 +261,32 @@ async function admin(c, op, raw) {
       c.db.prepare("INSERT OR REPLACE INTO policy (k, v) VALUES ('boot', ?)").bind(boot), log(c, 'admin-new', { info: clean(b.name, 40) })]);
     return J({ st: 'ok', id });
   }
+  const inv = /^[0-9a-f]{32}$/.test(b.id || '') ? await c.db.prepare('SELECT * FROM invites WHERE id = ?').bind(b.id).first() : null;
+  const live = !!inv && c.now - inv.made < (inv.st === 'ok' ? 2 : 1) * INVITE;
+  if (op === 'join') {                                                         // a new browser of the owner, with the code of a working panel
+    if (!(await point(b.pubs, 'ECDSA')) || !(await point(b.pube, 'ECDH')) || !(await signed(b.pubs, text, sig))) return J({ st: 'bad' }, 403);
+    const mine = live && inv.st === 'ask' && inv.pubs === b.pubs && inv.pube === b.pube;
+    const r = live && inv.st === 'new' ? await c.db.prepare("UPDATE invites SET st = 'ask', name = ?, ua = ?, land = ?, pubs = ?, pube = ?, mac = ? WHERE id = ? AND st = 'new'")
+      .bind(clean(b.name, 40) || 'Owner', clean(b.ua, 120), c.land, b.pubs, b.pube, clean(b.mac, 60), b.id).run() : null;
+    if (!mine && !(r && r.meta && r.meta.changes)) { await log(c, 'admin-refused', { info: 'code of a panel: used, too old or unknown' }).run(); return J({ st: 'late' }, 403); }
+    return J({ st: 'ok' });
+  }
+  if (op === 'joined') {
+    if (!live || !inv.pubs) return J({ st: 'ok', state: 'gone' });
+    if (!(await signed(inv.pubs, text, sig))) return J({ st: 'no' }, 403);
+    if (b.done && inv.st === 'ok') { await c.db.prepare('DELETE FROM invites WHERE id = ?').bind(inv.id).run(); return J({ st: 'ok', state: 'done' }); }
+    return J(Object.assign({ st: 'ok', state: inv.st }, inv.st === 'ok' ? { eph: inv.eph, iv: inv.iv, wrap: inv.wrap } : {}));
+  }
   const a = await c.db.prepare('SELECT * FROM admins WHERE id = ?').bind(aid).first();
   if (!a || !(await signed(a.pubs, text, sig))) return J({ st: 'no' }, 403);
   const dev = async (id) => c.db.prepare('SELECT * FROM devices WHERE id = ?').bind(String(id || '')).first();
   const done = async (list) => { await c.db.batch(list); return J({ st: 'ok' }); };
   if (op === 'list') {
-    const [p, d, l, pol, mo, me] = await Promise.all([c.db.prepare('SELECT * FROM people ORDER BY name').all(),
+    const [p, d, l, pol, mo, me, adm] = await Promise.all([c.db.prepare('SELECT * FROM people ORDER BY name').all(),
       c.db.prepare('SELECT id, ed, mail, name, ua, kind, st, proof, pube, made, allowed, seen, looks, land FROM devices ORDER BY made DESC LIMIT 500').all(),
       c.db.prepare("SELECT * FROM log WHERE ev <> 'mailok' ORDER BY id DESC LIMIT ?").bind(Math.min(1000, +b.log || 200)).all(), policy(c.db),
-      c.db.prepare("SELECT MAX(at) AS t FROM log WHERE ev = 'mailok'").first(), c.db.prepare("SELECT MAX(at) AS t, MIN(at) AS f FROM log WHERE ev = 'mailerr' AND at > COALESCE((SELECT MAX(at) FROM log WHERE ev = 'mailok'), 0)").first()]);
-    return J({ st: 'ok', now: c.now, people: p.results, devices: d.results.map((x) => Object.assign(x, { num: numOf(x.id) })), log: l.results.map((x) => { delete x.ip; return x; }), policy: pol, admin: a.name, mail: { set: !!(c.env.MAIL || c.env.MAIL_URL), ok: mo.t || 0, bad: me.t || 0, since: me.f || 0 } });
+      c.db.prepare("SELECT MAX(at) AS t FROM log WHERE ev = 'mailok'").first(), c.db.prepare("SELECT MAX(at) AS t, MIN(at) AS f FROM log WHERE ev = 'mailerr' AND at > COALESCE((SELECT MAX(at) FROM log WHERE ev = 'mailok'), 0)").first(), c.db.prepare('SELECT id, name, since FROM admins ORDER BY since').all()]);
+    return J({ st: 'ok', now: c.now, people: p.results, devices: d.results.map((x) => Object.assign(x, { num: numOf(x.id) })), log: l.results.map((x) => { delete x.ip; return x; }), policy: pol, admin: a.name, me: a.id, admins: adm.results, mail: { set: !!(c.env.MAIL || c.env.MAIL_URL), ok: mo.t || 0, bad: me.t || 0, since: me.f || 0 } });
   }
   if (op === 'allow') {
     const d = await dev(b.did);
@@ -295,6 +319,29 @@ async function admin(c, op, raw) {
     return done(list);
   }
   if (op === 'mailtest') return J({ st: 'ok', sent: c.env.ADMIN_MAIL ? await send(c, { kind: 'admin', to: c.env.ADMIN_MAIL, subject: 'Access: test of the e-mails', text: 'The e-mails of the access page work.\n' + c.origin + '/access/' }) : false });
+  if (op === 'invite') {
+    if (!/^[0-9a-f]{32}$/.test(b.id || '')) return J({ st: 'bad' }, 400);
+    await c.db.batch([c.db.prepare('DELETE FROM invites'), c.db.prepare("INSERT INTO invites (id, adm, made, st) VALUES (?, ?, ?, 'new')").bind(b.id, a.id, c.now), log(c, 'admin-invite', { info: 'made on ' + a.name })]);
+    return J({ st: 'ok', till: c.now + INVITE, now: c.now });
+  }
+  if (op === 'invited') return J(live && inv.adm === a.id ? { st: 'ok', state: inv.st, name: inv.name, ua: inv.ua, land: inv.land, pubs: inv.pubs, pube: inv.pube, mac: inv.mac } : { st: 'ok', state: 'gone' });
+  if (op === 'uninvite') {
+    if (!inv || inv.adm !== a.id) return J({ st: 'ok' });
+    return done([c.db.prepare('DELETE FROM invites WHERE id = ?').bind(inv.id)].concat(inv.st === 'ask' ? [log(c, 'admin-refused', { info: 'on ' + a.name + ': ' + inv.name + ', ' + inv.ua })] : []));
+  }
+  if (op === 'add') {                                                          // the key that the panel has checked, not just any that is here now
+    if (!live || inv.st !== 'ask' || inv.adm !== a.id || !same(b.pubs, inv.pubs) || !same(b.pube, inv.pube)) return J({ st: 'bad' }, 400);
+    if (!(b.eph && b.iv && b.wrap && String(b.iv).length < 40 && String(b.wrap).length < 1200 && (await point(b.eph, 'ECDH')))) return J({ st: 'bad' }, 400);
+    await c.db.batch([c.db.prepare('INSERT OR REPLACE INTO admins (id, name, pubs, since) VALUES (?, ?, ?, ?)').bind((await sha(inv.pubs)).slice(0, 24), inv.name, inv.pubs, c.now),
+      c.db.prepare("UPDATE invites SET st = 'ok', eph = ?, iv = ?, wrap = ? WHERE id = ?").bind(b.eph, b.iv, b.wrap, inv.id), log(c, 'admin-new', { info: inv.name + ' (' + inv.ua + '), added on ' + a.name })]);
+    if (c.env.ADMIN_MAIL) await send(c, { kind: 'admin', to: c.env.ADMIN_MAIL, subject: 'Access: a browser was added to the owner panel', text: `${inv.name} (${inv.ua}, ${inv.land}), added on ${a.name}.\nIf it was not you: remove it in Settings, ${c.origin}/access/` });
+    return J({ st: 'ok' });
+  }
+  if (op === 'drop') {
+    const x = await c.db.prepare('SELECT * FROM admins WHERE id = ?').bind(String(b.aid || '')).first();
+    if (!x || x.id === a.id) return J({ st: 'bad' }, 400);
+    return done([c.db.prepare('DELETE FROM admins WHERE id = ?').bind(x.id), c.db.prepare('DELETE FROM invites WHERE adm = ?').bind(x.id), log(c, 'admin-off', { info: x.name + ', removed on ' + a.name })]);
+  }
   if (op === 'policy') {
     const p = { domains: domainsOf((Array.isArray(b.domains) ? b.domains : []).join(' ')), lease: Math.max(1, Math.min(365, Math.round(+b.lease || 30))), one: b.one !== false };
     return done([c.db.prepare("INSERT OR REPLACE INTO policy (k, v) VALUES ('main', ?)").bind(JSON.stringify(p)), log(c, 'policy', { info: p.domains.join(' ') + ', ' + p.lease + ' d, ' + (p.one ? 'one mobile and one computer' : 'several devices') })]);
