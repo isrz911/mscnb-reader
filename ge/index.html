@@ -14,9 +14,9 @@
    without the key; without a manifest Safari keeps the page address. Added from script, so that Safari (which reads a
    manifest link as soon as it sees it) never gets it. */
 (function () {
-  var ua = navigator.userAgent;
-  if (/iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) return;
-  if (/Macintosh/.test(ua) && /Version\/\d+.*Safari/.test(ua) && !/Chrome|Chromium|Edg|Firefox/.test(ua)) return;   // r26: "Add to Dock" of Safari on a Mac, too
+  var ua = navigator.userAgent, gate = '/gate/crmge';             // r31: behind the gate the address has no key, so every browser gets the manifest
+  if (!gate && /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) return;
+  if (!gate && /Macintosh/.test(ua) && /Version\/\d+.*Safari/.test(ua) && !/Chrome|Chromium|Edg|Firefox/.test(ua)) return;   // r26: "Add to Dock" of Safari on a Mac, too
   var m = document.createElement('link'); m.rel = 'manifest'; m.href = 'reader.webmanifest';
   document.head.appendChild(m);
 })();
@@ -52,7 +52,7 @@
   textarea { width: 100%; min-height: 90px; font: 13px/1.3 ui-monospace, monospace; padding: 8px; border-radius: 8px; border: 1px solid #c9c5bb; }
   .hide { display: none !important; }
   #c-gate label { display: block; margin: 12px 0 0; font-size: 14px; color: var(--mut); }
-  #c-gate input { display: block; width: 100%; margin: 4px 0 0; padding: 13px 14px; border: 1px solid #c9c5bb; border-radius: 10px; font: inherit; color: var(--ink); background: #fff; }
+  #c-gate input { display: block; width: 100%; margin: 4px 0 0; padding: 13px 14px; border: 1px solid #c9c5bb; border-radius: 10px; font: inherit; font-size: 16px; color: var(--ink); background: #fff; }      /* 16px: an iPhone zooms in on smaller fields */
   #c-gate input:focus { outline: 2px solid var(--ink); outline-offset: 1px; }
   #g-code { font-size: 26px !important; letter-spacing: .3em; text-align: center; font-variant-numeric: tabular-nums; }
   #g-num { margin: 12px 0 4px; text-align: center; font-size: 44px; font-weight: 700; letter-spacing: .12em; font-variant-numeric: tabular-nums; }
@@ -176,6 +176,7 @@
     hsT: 'Metti {s} nella schermata Home', hsS: 'Pochi tocchi, una volta sola. Poi aprila dall’icona.',
     hsNew: ['Tocca <b>☰</b> accanto all’indirizzo', 'Tocca <b>Condividi</b>', 'Tocca la freccia <b>⌄</b>, poi <b>Aggiungi alla schermata Home</b>',
       'Disattiva <b>“Apri come app web”</b>, poi tocca <b>Aggiungi</b>'],
+    hsOn: ['Lascia <b>“Apri come app web”</b> attivo (verde), poi tocca <b>Aggiungi</b>', 'Apri la nuova icona <b>{s}</b> e chiedi lì l’accesso'], hsFirst: 'Prima l’icona, poi la richiesta di accesso dall’icona.', hsTab: 'Senza icona, qui in Safari',
     hsOld: ['Tocca <b>Condividi</b> in basso', 'Scorri e tocca <b>Aggiungi alla schermata Home</b>', 'Tocca <b>Aggiungi</b>'],
     hsCap: ['Tocca ☰ accanto all’indirizzo', 'Condividi', 'La freccia ⌄', 'Aggiungi alla schermata Home', 'Disattiva “Apri come app web”, poi Aggiungi'],
     hsNote: 'Non vedi ☰ o Condividi? Apri prima questa pagina in Safari.', pic: 'Mostra le immagini', picHide: 'Nascondi le immagini', later: 'Più tardi',
@@ -187,9 +188,9 @@
     upToDate: 'Per ora non ci sono dati più recenti di questi.', newer: 'Nuovi dati salvati: ',
     getNow: 'Scarica i dati ora', getNowMb: 'Scarica i dati ora ({mb} MB)', pendMb: 'Scarica i nuovi dati ({mb} MB)',
     mobile: 'Rete mobile: i dati si scaricano solo quando tocchi il pulsante. Con il Wi‑Fi arrivano da soli.',
-    gH: 'Accesso', gT: 'Inserisci la tua e-mail di lavoro. Ti mandiamo un codice, una volta sola per questo dispositivo.', gMail: 'E-mail di lavoro', gName: 'Nome e cognome', gSend: 'Invia il codice',
+    gH: 'Accesso', gT: 'Inserisci la tua e-mail di lavoro e il tuo nome. Nella schermata dopo vedi un numero: comunicalo a chi ti ha dato questo link. Una volta sola per questo dispositivo.', gMail: 'E-mail di lavoro', gName: 'Nome e cognome', gSend: 'Invia la richiesta',
     gCodeT: 'Abbiamo mandato un codice di 6 cifre a {m}. Vale 15 minuti.', gOk: 'Conferma', gAgain: 'Invia di nuovo', gNoMail: 'L’e-mail non arriva', gOther: 'Altra e-mail',
-    gWaitH: 'In attesa di conferma', gWaitT: 'La richiesta è stata inviata. Il numero di questo dispositivo è:', gWaitF: 'Appena l’accesso è concesso, i dati si aprono da soli. Puoi chiudere questa pagina e tornare più tardi.',
+    gWaitH: 'In attesa di conferma', gWaitT: 'La richiesta è stata inviata. Comunica questo numero, a voce o per telefono, a chi ti ha dato il link:', gWaitF: 'Appena l’accesso è concesso, i dati si aprono da soli. Puoi chiudere questa pagina e tornare più tardi.',
     gOffH: 'Accesso chiuso', gOffT: 'L’accesso di questo dispositivo è stato chiuso e i dati sono stati rimossi.', gAsk: 'Chiedi di nuovo l’accesso',
     gDupH: 'Accesso sospeso', gDupT: 'La chiave di questo dispositivo è stata usata in due posti. I dati tornano quando il responsabile conferma di nuovo questo dispositivo. Numero:', gCheck: 'Controlla ora',
     gLeaseH: 'Collegati una volta', gLeaseT: 'Questo dispositivo non si collega da molto tempo. Collegalo a Internet: i dati si aprono subito dopo il controllo.',
@@ -211,6 +212,7 @@
     hsT: 'Put {s} on your Home Screen', hsS: 'A few taps, once. Then open it from the icon.',
     hsNew: ['Tap <b>☰</b> next to the address', 'Tap <b>Share</b>', 'Tap <b>View More ⌄</b>, then <b>Add to Home Screen</b>',
       'Turn <b>off</b> “Open as Web App”, then tap <b>Add</b>'],
+    hsOn: ['Leave <b>“Open as Web App”</b> on (green), then tap <b>Add</b>', 'Open the new icon <b>{s}</b> and ask for access there'], hsFirst: 'First the icon, then the request for access from the icon.', hsTab: 'Without an icon, here in Safari',
     hsOld: ['Tap <b>Share</b> at the bottom', 'Scroll down, tap <b>Add to Home Screen</b>', 'Tap <b>Add</b>'],
     hsCap: ['Tap ☰ next to the address', 'Share', 'View More ⌄', 'Add to Home Screen', 'Turn off “Open as Web App”, then Add'],
     hsNote: 'No ☰ or Share? Open this page in Safari first.', pic: 'Show pictures', picHide: 'Hide pictures', later: 'Later',
@@ -222,9 +224,9 @@
     upToDate: 'There is no newer data than this yet.', newer: 'New data stored: ',
     getNow: 'Download the data now', getNowMb: 'Download the data now ({mb} MB)', pendMb: 'Download the new data ({mb} MB)',
     mobile: 'Mobile network: data is downloaded only when you tap the button. On Wi‑Fi it comes by itself.',
-    gH: 'Access', gT: 'Enter your work e-mail. We send you a code, once for this device.', gMail: 'Work e-mail', gName: 'Name and surname', gSend: 'Send the code',
+    gH: 'Access', gT: 'Enter your work e-mail and your name. The next screen shows a number: tell it to the person who gave you this link. Once for this device.', gMail: 'Work e-mail', gName: 'Name and surname', gSend: 'Send the request',
     gCodeT: 'We sent a 6-digit code to {m}. It is valid for 15 minutes.', gOk: 'Confirm', gAgain: 'Send again', gNoMail: 'No e-mail came', gOther: 'Other e-mail',
-    gWaitH: 'Waiting for approval', gWaitT: 'Your request was sent. The number of this device is:', gWaitF: 'The data opens by itself once access is given. You can close this page and come back later.',
+    gWaitH: 'Waiting for approval', gWaitT: 'Your request was sent. Tell this number, in person or by phone, to the person who gave you the link:', gWaitF: 'The data opens by itself once access is given. You can close this page and come back later.',
     gOffH: 'Access closed', gOffT: 'Access for this device was closed and the data was removed.', gAsk: 'Ask for access again',
     gDupH: 'Access on hold', gDupT: 'The key of this device was used in two places. The data comes back when the owner confirms this device again. Number:', gCheck: 'Check now',
     gLeaseH: 'Connect once', gLeaseT: 'This device has not been online for a long time. Connect it to the Internet: the data opens right after the check.',
@@ -322,15 +324,21 @@
     share: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M8 7l4-4 4 4"/><path d="M7 11H6a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-8a1 1 0 0 0-1-1h-1"/></svg>',
     more: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>',
     plus: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="M12 8v8M8 12h8" stroke-linecap="round"/></svg>',
+    on: '<span style="display:inline-block;width:34px;height:20px;border-radius:10px;background:#34c759;position:relative"><span style="position:absolute;right:2px;top:2px;width:16px;height:16px;border-radius:8px;background:#fff"></span></span>',
     off: '<span style="display:inline-block;width:34px;height:20px;border-radius:10px;background:#d1d5db;position:relative"><span style="position:absolute;left:2px;top:2px;width:16px;height:16px;border-radius:8px;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.3)"></span></span>'
   };
-  function hintOpen() {
-    $('hs-t').textContent = fill(T.hsT, { s: SHORT }); $('hs-s').textContent = T.hsS; $('hs-note').textContent = T.hsNote;
+  /* r31: "first" = before the request for access on an iPhone: the app on the Home Screen has storage of its own, which stays (Safari
+     may forget a page after a week without use), so the access is asked for there */
+  var hsFirst = false, gTab = false;
+  function hintOpen(first) {
+    hsFirst = first === true;
+    $('hs-t').textContent = fill(T.hsT, { s: SHORT }); $('hs-s').textContent = hsFirst ? T.hsFirst : T.hsS; $('hs-note').textContent = T.hsNote;
     var steps = NEWIOS ? T.hsNew : T.hsOld, ics = NEWIOS ? ['menu', 'share', 'more', 'off'] : ['share', 'plus', 'plus'];
+    if (hsFirst) { steps = (NEWIOS ? steps.slice(0, 3).concat(T.hsOn) : steps.concat(T.hsOn.slice(1))).map(function (x) { return fill(x, { s: SHORT }); }); ics = NEWIOS ? ['menu', 'share', 'more', 'on', 'plus'] : ['share', 'plus', 'plus', 'plus']; }
     $('hs-steps').innerHTML = steps.map(function (t, i) {
       return '<li><span class="n">' + (i + 1) + '</span><span class="ic">' + ICONS[ics[i]] + '</span><span>' + t + '</span></li>';
     }).join('');
-    show('hs-pic', NEWIOS); $('hs-pic').textContent = T.pic; $('hs-close').textContent = T.later;
+    show('hs-pic', NEWIOS && !hsFirst); $('hs-pic').textContent = T.pic; $('hs-close').textContent = hsFirst ? T.hsTab : T.later;
     show('hs-steps', true); show('hs-pics', false);
     show('hs-arrow', NEWIOS && IPHONE && !STANDALONE);
     show('hs', true);
@@ -410,6 +418,7 @@
     $('g-foot').textContent = mode === 'wait' ? T.gWaitF : mode === 'form' || mode === 'code' || mode === 'mail' ? T.gFoot : '';
     if (mode === 'wait') gTimer = setTimeout(gLook, 8000);
     if (mode === 'code') $('g-code').focus();
+    if (mode === 'form' && IOS && !STANDALONE && !gTab) hintOpen(true); else if (hsFirst) show('hs', false);
   }
   function gLook() {
     clearTimeout(gTimer);
@@ -531,7 +540,7 @@
   };
   $('b-how').onclick = hintOpen;
   $('hs-pic').onclick = hintPics;
-  $('hs-close').onclick = function () { show('hs', false); later(true); };
+  $('hs-close').onclick = function () { show('hs', false); if (hsFirst) gTab = true; else later(true); };
   $('hs').onclick = function (e) { if (e.target === $('hs')) show('hs', false); };
 
   $('b-save').onclick = function () {

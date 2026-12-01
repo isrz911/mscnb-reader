@@ -40,7 +40,7 @@
   button.x.p { background: var(--ink); color: #fff; border-color: var(--ink); } button.x.d { color: var(--err); } button.x:disabled { opacity: .5; }
   .dev { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 10px; display: flex; justify-content: space-between; gap: 10px; align-items: center; }
   .row { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 10px; padding: 7px 0; border-bottom: 1px solid var(--line); font-size: 14px; overflow-wrap: anywhere; }
-  input, textarea { width: 100%; padding: 11px 12px; border: 1px solid #c9c5bb; border-radius: 8px; font: inherit; margin: 4px 0 10px; } label { display: block; font-size: 14px; color: var(--mut); }
+  input, textarea { width: 100%; padding: 11px 12px; border: 1px solid #c9c5bb; border-radius: 8px; font: inherit; font-size: 16px; margin: 4px 0 10px; } label { display: block; font-size: 14px; color: var(--mut); }
   ol.steps { margin: 6px 0 0; padding-left: 22px; } ol.steps li { margin: 4px 0; }
   .ask { background: #fff4d6; color: #4a3500; border-radius: 8px; padding: 12px 14px; margin-top: 10px; }
   .qr { display: block; width: min(340px, 100%); background: #fff; margin: 8px 0; } .qr path { fill: #000; } .big { font-size: 34px; font-weight: 700; letter-spacing: .1em; margin: 6px 0; font-variant-numeric: tabular-nums; }
@@ -55,7 +55,7 @@
 (function () {
   'use strict';
   var S = crypto.subtle, TE = new TextEncoder(), $ = function (id) { return document.getElementById(id); };
-  var ME = null, D = null, TAB = 'req', KEYS = {}, PICK = '', INV = null, ED = { crmge: 'CRM MSC GE', deckmap: 'MSC Deck Map' };
+  var ME = null, D = null, TAB = 'req', KEYS = {}, PICK = '', INV = null, PBUSY = false, ED = { crmge: 'CRM MSC GE', deckmap: 'MSC Deck Map' };
   function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; }
   function add(p) { for (var i = 1; i < arguments.length; i++) if (arguments[i]) p.appendChild(arguments[i]); return p; }
   function b64u(buf) { var u = new Uint8Array(buf), s = ''; for (var i = 0; i < u.length; i++) s += String.fromCharCode(u[i]); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
@@ -119,11 +119,29 @@
       .then(function (a) { return S.deriveKey({ name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(a[0]), info: TE.encode('mscnb-add-v1|' + id) }, a[1], { name: 'AES-GCM', length: 256 }, false, [use]); });
   }
   function ecdh(x) { return S.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, x, ['deriveBits']); }
+  function autoKey(sec, use) { return sub(sec, 'auto').then(function (b) { return S.importKey('raw', b, { name: 'AES-GCM' }, false, [use]); }); }
+  var APPLE = /iPhone|iPad/.test(uaName()), STAND = navigator.standalone === true || (window.matchMedia && matchMedia('(display-mode: standalone)').matches);
+  /* "Make it an app on this phone": the code goes into the address of this page, the icon takes it along; the panel agrees to it
+     now, so the app is an owner's by itself when it is opened (10 minutes, once). The data keys wait encrypted with the code. */
+  function makeApp() {
+    var sec = b64u(crypto.getRandomValues(new Uint8Array(16))), iv = crypto.getRandomValues(new Uint8Array(12));
+    return Promise.all([addId(sec), autoKey(sec, 'encrypt').then(function (k) { return S.encrypt({ name: 'AES-GCM', iv: iv }, k, TE.encode(JSON.stringify(KEYS))); })])
+      .then(function (a) { return call('invite', { id: a[0], iv: b64u(iv), wrap: b64u(a[1]) }); })
+      .then(function () { history.replaceState(null, '', location.pathname + '#add=' + sec); appSteps(); });
+  }
+  function steps(list) { var o = el('ol', 'steps'); list.forEach(function (x) { o.appendChild(el('li', '', x)); }); return add(el('div', 'c'), o); }
+  function appSteps() {
+    var m = $('main'), b = el('button', 'x', 'Not now'); m.textContent = ''; $('nav').textContent = ''; say('');
+    b.onclick = function () { history.replaceState(null, '', location.pathname); if (ME) load(); else setup(); };
+    add(m, el('h2', '', 'Make MSC Access an app on this device'), steps(['Tap ☰ left of the address (or Share at the bottom).', 'Share → View More ⌄ → Add to Home Screen.', 'Leave “Open as Web App” ON (green), tap Add.', 'Open the new icon MSC Access. That is all.']),
+      el('p', 'm', 'Do it within 10 minutes. If there is an older MSC Access icon, delete it first.'), add(el('div', 'b'), b));
+  }
   function secOf(t) { var m = /^(?:.*#add=)?([A-Za-z0-9_-]{22})$/.exec(String(t || '').trim()); return m ? m[1] : ''; }
   function uaName() {
     var u = navigator.userAgent, mac = /Macintosh/.test(u), touch = navigator.maxTouchPoints > 1;
-    return (/iPhone/.test(u) ? 'iPhone' : /iPad/.test(u) || (mac && touch) ? 'iPad' : /Android/.test(u) ? 'Android' : /Windows/.test(u) ? 'Windows' : mac ? 'Mac' : 'Computer') + ', ' +
-      (/ Claude\//.test(u) ? 'Claude app' : /Edg/.test(u) ? 'Edge' : /SamsungBrowser/.test(u) ? 'Samsung' : /Firefox|FxiOS/.test(u) ? 'Firefox' : /Chrome|CriOS/.test(u) ? 'Chrome' : 'Safari') + (navigator.standalone ? ', Home Screen' : '');
+    var os = (/iPhone/.test(u) ? 'iPhone' : /iPad/.test(u) || (mac && touch) ? 'iPad' : /Android/.test(u) ? 'Android' : /Windows/.test(u) ? 'Windows' : mac ? 'Mac' : 'Computer') + ', ';
+    if (navigator.standalone) return os + 'MSC Access app';
+    return os + (/ Claude\//.test(u) ? 'Claude app' : /Edg/.test(u) ? 'Edge' : /SamsungBrowser/.test(u) ? 'Samsung' : /Firefox|FxiOS/.test(u) ? 'Firefox' : /Chrome|CriOS/.test(u) ? 'Chrome' : 'Safari') ;
   }
   /* a QR code of fixed size (version 5, level L, up to 106 bytes), no library */
   function qr(text) {
@@ -187,7 +205,7 @@
     };
     return b;
   }
-  var EV = { code: 'asked for a code', proved: 'mailbox proved', nomail: 'no e-mail came, asks anyway', allow: 'access given', 'allow-again': 'device confirmed again', deny: 'refused', off: 'device closed', block: 'person closed', unblock: 'person opened again', expect: 'expected',
+  var EV = { code: 'asked for a code', proved: 'mailbox proved', nomail: 'asks for access', allow: 'access given', 'allow-again': 'device confirmed again', deny: 'refused', off: 'device closed', block: 'person closed', unblock: 'person opened again', expect: 'expected',
     refused: 'refused', badcode: 'wrong code', mailerr: 'the e-mail could not be sent', data: 'took new data', open: 'opened', 'open-off': 'opened without network', dup: 'DEVICE KEY IN TWO PLACES', policy: 'rules changed', 'admin-new': 'owner’s browser added', 'admin-refused': 'owner’s page: refused', 'admin-invite': 'code for one more owner’s browser', 'admin-off': 'owner’s browser removed' };
   function devRow(x, btns) {
     var l = el('div'); add(l, el('div', '', x.ua || 'device'), el('div', 'm', x.num + '  ·  ' + ED[x.ed] + '  ·  ' + (x.st === 'ok' ? 'last look ' + when(x.seen) + (x.land ? ', ' + x.land : '') : x.st === 'dup' ? 'on hold: key in two places' : x.st === 'off' ? 'closed' : x.st === 'no' ? 'refused' : x.st)));
@@ -197,14 +215,15 @@
   var VIEW = {
     req: function (m) {
       var list = D.devices.filter(function (x) { return x.st === 'wait'; }), code = D.devices.filter(function (x) { return x.st === 'code' && D.now - x.made < 86400000; }), dup = D.devices.filter(function (x) { return x.st === 'dup'; });
+      pushUi(m, true);
       if (!list.length) m.appendChild(el('p', 'm', 'Nobody is waiting.'));
       list.forEach(function (x) {
         var who = D.people.filter(function (p) { return p.mail === x.mail; })[0], other = D.devices.filter(function (y) { return y.mail === x.mail && y.ed === x.ed && y.kind === x.kind && y.id !== x.id && (y.st === 'ok' || y.st === 'dup'); })[0], has = D.devices.filter(function (y) { return y.mail === x.mail && y.ed === x.ed && y.kind !== x.kind && y.st === 'ok'; }).map(function (y) { return y.ua; }).join('; '), c = el('div', 'c'), l = el('div');
         add(l, el('b', '', x.name), el('div', 'm', x.mail), el('div', 'm', x.ua + '  ·  ' + ED[x.ed] + (x.land ? '  ·  ' + x.land : '') + '  ·  ' + when(x.made)),
-          el('div', x.proof ? 'ok' : 'err', x.proof ? 'Mailbox proved by the code' : 'Mailbox NOT proved: call the person and compare the number'),
+          el('div', x.proof ? 'ok' : 'warn', x.proof ? 'Mailbox proved by the code' : 'Ask ' + x.name + ' which number is on the screen: it must be ' + x.num),
           who && who.st === 'expect' ? el('div', 'ok', 'You expect this person') : null, has ? el('div', 'm', 'Also has access on: ' + has) : null, other ? el('div', 'warn', (D.policy.one ? 'Has access on another ' + (x.kind === 'm' ? 'mobile device' : 'computer') + ', it will be closed: ' : 'Has access on another device: ') + other.ua + ', ' + other.num + ', last look ' + when(other.seen)) : null);
         add(c, add(el('div', 'top'), l, el('div', 'num', x.num)), add(el('div', 'b'),
-          btn(other && D.policy.one ? 'Allow, close the other' : 'Allow', 'p', function () { return wrap(x.ed, x.id, x.pube).then(function (w) { return call('allow', w); }); }, x.proof ? '' : 'The mailbox is not proved. Did you compare the number ' + x.num + ' with ' + x.name + '?'),
+          btn(other && D.policy.one ? 'Allow, close the other' : 'Allow', 'p', function () { return wrap(x.ed, x.id, x.pube).then(function (w) { return call('allow', w); }); }, x.proof ? '' : 'Did ' + x.name + ' tell you the number ' + x.num + '? Anybody can type somebody else’s e-mail, only the number shows who it is.'),
           btn('Refuse', 'd', function () { return call('deny', { did: x.id }); })));
         m.appendChild(c);
       });
@@ -233,10 +252,11 @@
       });
     },
     set: function (m) {
+      pushUi(m, false);
       owners(m);
-      m.appendChild(el('h2', '', 'E-mails'));
-      m.appendChild(el('p', 'm', 'Last e-mail sent: ' + when(D.mail.ok)));
-      m.appendChild(add(el('div', 'b'), btn('Send a test e-mail to me', '', function () { return call('mailtest').then(function (r) { if (!r.sent) throw new Error('the e-mail could not be sent'); say('Sent. Look into the mailbox.'); }); })));
+      if (D.mail.set) m.appendChild(el('h2', '', 'E-mails'));
+      if (D.mail.set) m.appendChild(el('p', 'm', 'Last e-mail sent: ' + when(D.mail.ok)));
+      if (D.mail.set) m.appendChild(add(el('div', 'b'), btn('Send a test e-mail to me', '', function () { return call('mailtest').then(function (r) { if (!r.sent) throw new Error('the e-mail could not be sent'); say('Sent. Look into the mailbox.'); }); })));
       var dom = el('textarea'); dom.rows = 4; dom.value = D.policy.domains.join('\n'); var days = el('input'); days.type = 'number'; days.min = 1; days.max = 365; days.value = D.policy.lease;
       var one = el('input'), oneL = el('label'); one.type = 'checkbox'; one.checked = D.policy.one !== false; one.style.cssText = 'width:auto;margin:0 8px 0 0'; add(oneL, one); oneL.appendChild(document.createTextNode('Per person one mobile device (iPhone, iPad, Android) and one computer (Windows, Mac): a new one closes the one before of the same kind')); oneL.style.marginBottom = '12px';
       add(m, el('h2', '', 'Who may ask'), add(el('label', '', 'Mail domains, one per line'), dom), add(el('label', '', 'Days a device may stay without a look at the server'), days), oneL,
@@ -258,6 +278,40 @@
       }));
     }
   };
+  /* notifications of new requests: in an app (iPhone) or a browser that can. "card" = the short form on the first sheet */
+  function pushUi(m, card) {
+    var can = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window, on = D.push && D.push.mine, c = el('div', 'c'), b;
+    if (card && (on || (!can && !(APPLE && !STAND)))) return;
+    if (!card) m.appendChild(el('h2', '', 'Notifications on this device'));
+    if (APPLE && !STAND) {
+      add(c, el('b', '', 'Make it an app'), el('div', 'm', 'Then a new request comes to this device as a notification, and the panel stays here for good (Safari may forget it after a week without use).'), add(el('div', 'b'), btnGo('Make it an app', makeApp)));
+    } else if (!can) c.appendChild(el('div', 'm', 'This browser cannot show notifications.'));
+    else if (on) {
+      add(c, el('div', D.push.mine.bad ? 'warn' : 'ok', D.push.mine.bad ? 'The last notification did not go out: turn them off and on again.' : 'On'), el('div', 'm', 'since ' + when(D.push.mine.since) + ', last one sent: ' + when(D.push.mine.ok)));
+      add(c, add(el('div', 'b'), btn('Send a test', '', function () { return call('pushtest').then(function (r) { if (!r.sent) throw new Error('the notification could not be sent: turn them off and on again'); say('Sent.'); }); }), btn('Turn off', 'd', pushOff)));
+    } else {
+      b = el('button', 'x p', 'Turn on');
+      b.onclick = function () {                                                // the permission must be asked right in the tap
+        b.disabled = true; PBUSY = true; say('Switching on…');
+        Promise.resolve(Notification.requestPermission()).then(function (p) {
+          if (p !== 'granted') throw new Error('notifications are not allowed: ' + (APPLE ? 'iPhone Settings, Notifications, MSC Access' : 'allow them in the browser for this site'));
+          return Promise.race([pushOn(), new Promise(function (_, no) { setTimeout(function () { no(new Error('no answer from the notification service: try again in a minute')); }, 25000); })]);
+        }).then(function () { PBUSY = false; return load(); }).then(function () { say('Notifications are on.'); }).catch(function (e) { PBUSY = false; say(e.message, 'warn'); b.disabled = false; });
+      };
+      add(c, el('b', '', 'Notifications'), el('div', 'm', 'A new request shows on this device by itself.'), add(el('div', 'b'), b));
+    }
+    m.appendChild(c);
+  }
+  function btnGo(text, fn) { var b = el('button', 'x p', text); b.onclick = function () { b.disabled = true; say(''); Promise.resolve().then(fn).catch(function (e) { say(e.message, 'warn'); b.disabled = false; }); }; return b; }
+  function swReady() { return navigator.serviceWorker.register('sw.js', { scope: './', updateViaCache: 'none' }).then(function () { return navigator.serviceWorker.ready; }); }
+  function pushOn() {
+    return swReady().then(function (r) {
+      return r.pushManager.getSubscription().then(function (s) { return s ? s.unsubscribe() : null; }).then(function () { return r.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: unb(D.push.key) }); });
+    }).then(function (s) { return call('push', { url: s.endpoint, p256: b64u(s.getKey('p256dh')), auth: b64u(s.getKey('auth')) }); });
+  }
+  function pushOff() {
+    return call('push', {}).then(function () { return navigator.serviceWorker.getRegistration('./'); }).then(function (r) { return r ? r.pushManager.getSubscription() : null; }).then(function (s) { return s ? s.unsubscribe() : null; });
+  }
   /* the owner's browsers: which ones, one more, remove */
   function owners(m) {
     m.appendChild(el('h2', '', 'Owner’s browsers'));
@@ -310,18 +364,19 @@
   function draw() {
     var m = $('main'), w = D.devices.filter(function (x) { return x.st === 'wait' || x.st === 'dup'; }).length, n = $('nav');
     m.textContent = ''; n.textContent = ''; $('who').textContent = D.admin;
+    try { if (navigator.setAppBadge) (w ? navigator.setAppBadge(w) : navigator.clearAppBadge()).catch(function () {}); } catch (e) {}
     [['req', 'Requests' + (w ? ' (' + w + ')' : '')], ['ppl', 'People'], ['log', 'Log'], ['set', 'Settings']].forEach(function (t) { var b = el('button', TAB === t[0] ? 'on' : '', t[1]); b.onclick = function () { TAB = t[0]; PICK = ''; say(''); draw(); load().catch(function () {}); }; n.appendChild(b); });
     /* the codes and the notices go out through the owner's MSC mailbox: a change of its password stops them without a word */
-    if (!D.mail.set || D.mail.bad) {
+    if (D.mail.set && D.mail.bad) {
       var c = el('div', 'c'); c.style.borderColor = '#b3261e';
-      add(m, add(c, el('b', 'err', D.mail.set ? 'E-mails are not going out since ' + when(D.mail.since) : 'E-mails are not set up yet'),
-        el('div', 'm', D.mail.set ? 'After a change of the MSC password: Power Automate, Connections, Fix. Until then people tap “No e-mail came”: compare the number with them by phone. Devices that already have access work on.' : 'People tap “No e-mail came”: compare the number with them by phone.'),
-        D.mail.set ? add(el('div', 'b'), btn('Send a test e-mail to me', '', function () { return call('mailtest').then(function (r) { if (!r.sent) throw new Error('still not going out'); }); })) : null));
+      add(m, add(c, el('b', 'err', 'E-mails are not going out since ' + when(D.mail.since)),
+        el('div', 'm', 'After a change of the MSC password: Power Automate, Connections, Fix. Until then people tap “No e-mail came”: compare the number with them by phone. Devices that already have access work on.'),
+        true ? add(el('div', 'b'), btn('Send a test e-mail to me', '', function () { return call('mailtest').then(function (r) { if (!r.sent) throw new Error('still not going out'); }); })) : null));
     }
     VIEW[TAB](m);
   }
   function load() {
-    return call('list', { log: 500 }).then(function (r) { D = r; if ((document.activeElement && /INPUT|TEXTAREA/.test(document.activeElement.tagName) && TAB === 'set') || document.querySelector('.ask')) return; draw(); }, function (e) {
+    return call('list', { log: 500 }).then(function (r) { D = r; if ((document.activeElement && /INPUT|TEXTAREA/.test(document.activeElement.tagName) && TAB === 'set') || document.querySelector('.ask') || PBUSY) return; draw(); }, function (e) {
       if (e.st !== 'no' || !ME) throw e;                                       // removed on another panel: nothing of it stays here
       ME = null; D = null; KEYS = {}; INV = null;
       return Promise.all([del('me'), del('keys')]).then(function () { $('nav').textContent = ''; $('who').textContent = ''; setup(); say('This browser was removed from the owner’s browsers. The data keys were deleted here.', 'warn'); });
@@ -334,28 +389,45 @@
   }
   /* this browser becomes one more of the owner's, with the code of a panel that works */
   function joinView(sec) {
-    var m = $('main'), n = el('input'), b = el('button', 'x p', 'Connect'); m.textContent = ''; n.value = uaName();
-    var tab = /iPhone|iPad/.test(uaName()) && !navigator.standalone, full = ME && Object.keys(ED).some(function (e) { return KEYS[e]; });
+    if (STAND && !ME) return connect(sec, uaName(), spent);                     // the icon was opened on purpose: nothing to press
+    var m = $('main'), n = el('input'), b = el('button', 'x p', 'Connect'), tab = APPLE && !STAND; m.textContent = ''; n.value = uaName();
     if (tab) {
-      var o = el('ol', 'steps'), c = el('div', 'c');
-      ['Tap ☰ next to the address, then Share. (A window with “Done” or an X at the top: tap the compass first.)', 'View More ⌄, then Add to Home Screen. Leave “Open as Web App” ON, tap Add.', 'Open the new icon MSC Access and tap Connect there.'].forEach(function (x) { o.appendChild(el('li', '', x)); });
-      add(m, el('h2', '', 'As an app on the Home Screen'), add(c, o)); history.replaceState(null, '', location.pathname + '#add=' + sec);
-    }
-    add(m, el('h2', '', tab ? (full ? 'Or here in Safari: it is one of the owner’s already' : ME ? 'Or here in Safari: it is one of the owner’s already, but has no data keys' : 'Or only here in Safari') : ME ? 'This browser is one of the owner’s already, but has no data keys: get them from the other panel' : 'Make this ' + (navigator.standalone ? 'app' : 'browser') + ' one more owner’s panel'));
-    if (full) { b.textContent = 'Open the panel here'; b.className = 'x'; b.onclick = function () { history.replaceState(null, '', location.pathname); load(); }; return add(m, add(el('div', 'b'), b)); }
-    if (tab) b.className = 'x';
+      history.replaceState(null, '', location.pathname + '#add=' + sec);
+      add(m, el('h2', '', 'Make MSC Access an app on this device'), steps(['Tap ☰ left of the address (or Share at the bottom). A window with “Done” or an X at the top: tap the compass first.', 'Share → View More ⌄ → Add to Home Screen.', 'Leave “Open as Web App” ON (green), tap Add.', 'Open the new icon MSC Access, then press “Add this browser” on the panel that shows the code.']));
+      b.className = 'x'; b.textContent = 'Without an app: connect in Safari';
+    } else add(m, el('h2', '', ME ? 'This browser is one of the owner’s already, but has no data keys: get them from the other panel' : 'Make this browser one more owner’s panel'));
     var other = el('button', 'x', 'Another way'); other.onclick = function () { history.replaceState(null, '', location.pathname); setup(); };
-    add(m, add(el('label', '', 'Name of this device'), n), add(el('div', 'b'), b, tab ? copyBtn(location.origin + '/access/#add=' + sec) : null, ME ? null : other));
-    b.onclick = function () {
-      b.disabled = true; say('');
-      Promise.all([addId(sec), ME ? null : S.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']), ecdh(false)]).then(function (a) {
-        return Promise.all([ME ? null : S.exportKey('raw', a[1].publicKey), S.exportKey('raw', a[2].publicKey)]).then(function (p) {
-          var j = { id: a[0], sec: sec, sg: ME ? ME.sg : a[1].privateKey, dh: a[2].privateKey, pubs: ME ? ME.pubs : b64u(p[0]), pube: b64u(p[1]), name: n.value, at: Date.now() };
-          return seal(sec, j.pubs, j.pube).then(function (mac) { return put('join', j).then(function () { return call('join', { id: j.id, pubs: j.pubs, pube: j.pube, name: n.value, ua: uaName() + ', ' + screen.width + '×' + screen.height, mac: mac }, { sg: j.sg }); }); })
-            .then(function () { history.replaceState(null, '', location.pathname); waitView(j); });
-        });
-      }).catch(function (e) { say(e.message, 'warn'); b.disabled = false; return del('join'); });
-    };
+    if (tab) return add(m, add(el('div', 'b'), b)), b.onclick = function () { b.disabled = true; connect(sec, uaName(), function (e) { say(e.message, 'warn'); b.disabled = false; }); };
+    add(m, add(el('label', '', 'Name of this device'), n), add(el('div', 'b'), b, ME ? null : other));
+    b.onclick = function () { b.disabled = true; connect(sec, n.value, function (e) { say(e.message, 'warn'); b.disabled = false; }); };
+  }
+  /* an icon whose code was used or is older than 10 minutes */
+  function spent(e) {
+    var m = $('main'), b = el('button', 'x', 'Paste a link instead'); m.textContent = ''; say('');
+    if (e.st !== 'late') { say(e.message, 'warn'); b.textContent = 'Try again'; b.onclick = function () { location.reload(); }; return add(m, add(el('div', 'b'), b)); }
+    b.onclick = function () { history.replaceState(null, '', location.pathname); setup(); };
+    add(m, el('h2', '', 'The code of this icon is used up'), steps(['Delete this icon.', 'Open the panel in Safari.', 'Press “Make it an app” there and follow the steps within 10 minutes.']), add(el('div', 'b'), b));
+  }
+  function connect(sec, name, fail) {
+    say('');
+    return Promise.all([addId(sec), ME ? null : S.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']), ecdh(false)]).then(function (a) {
+      return Promise.all([ME ? null : S.exportKey('raw', a[1].publicKey), S.exportKey('raw', a[2].publicKey)]).then(function (p) {
+        var j = { id: a[0], sec: sec, sg: ME ? ME.sg : a[1].privateKey, dh: a[2].privateKey, pubs: ME ? ME.pubs : b64u(p[0]), pube: b64u(p[1]), name: name, at: Date.now() };
+        return seal(sec, j.pubs, j.pube).then(function (mac) { return put('join', j).then(function () { return call('join', { id: j.id, pubs: j.pubs, pube: j.pube, name: name, ua: uaName() + ', ' + screen.width + '×' + screen.height, mac: mac }, { sg: j.sg }); }); })
+          .then(function (r) {
+            if (!r.auto) { waitView(j); return; }
+            return autoKey(sec, 'decrypt').then(function (k) { return S.decrypt({ name: 'AES-GCM', iv: unb(r.iv) }, k, unb(r.wrap)); }).then(function (u) { return mine(j, JSON.parse(new TextDecoder().decode(u))); });
+          });
+      });
+    }).catch(function (e) { return del('join').then(function () { fail(e); }); });
+  }
+  /* this browser is an owner's from now on */
+  function mine(j, keys) {
+    return sha(j.pubs).then(function (h) {
+      var me = { id: h.slice(0, 24), sg: j.sg, pubs: j.pubs };
+      return put('keys', keys).then(function () { return put('me', me); }).then(function () { ME = me; KEYS = keys; return call('joined', { id: j.id, done: 1 }, { sg: j.sg }).catch(function () {}); });
+    }).then(function () { return del('join'); }).then(function () { history.replaceState(null, '', location.pathname); return load(); })
+      .then(function () { say('Done: this ' + (STAND ? 'app' : 'browser') + ' is one of the owner’s now.' + (KEYS.crmge || KEYS.deckmap ? '' : ' The data keys are not here yet: Settings.')); });
   }
   function waitView(j) {
     var m = $('main'), n = el('div', 'big'), busy = false, t; m.textContent = ''; history.replaceState(null, '', location.pathname);
@@ -368,11 +440,7 @@
         if (r.state === 'gone') return stop('The code is too old or was cancelled: make a new one on the panel that works.');
         if (r.state !== 'ok') return;
         clearInterval(t);
-        return sha(j.pubs).then(function (h) { return addKey(j.sec, j.id, j.dh, r.eph, 'decrypt').then(function (k) { return S.decrypt({ name: 'AES-GCM', iv: unb(r.iv) }, k, unb(r.wrap)); }).then(function (u) {
-          var keys = JSON.parse(new TextDecoder().decode(u)), me = { id: h.slice(0, 24), sg: j.sg, pubs: j.pubs };
-          return put('keys', keys).then(function () { return put('me', me); }).then(function () { ME = me; KEYS = keys; return call('joined', { id: j.id, done: 1 }, { sg: j.sg }).catch(function () {}); }).then(function () { return del('join'); }).then(load)
-            .then(function () { say('Done: this browser is one of the owner’s now.' + (KEYS.crmge || KEYS.deckmap ? '' : ' The data keys are not here yet: Settings.')); });
-        }); });
+        return addKey(j.sec, j.id, j.dh, r.eph, 'decrypt').then(function (k) { return S.decrypt({ name: 'AES-GCM', iv: unb(r.iv) }, k, unb(r.wrap)); }).then(function (u) { return mine(j, JSON.parse(new TextDecoder().decode(u))); });
       }).catch(function (e) { if (e.st === 'no') stop('This browser was refused.'); else say(e.message, 'warn'); }).then(function () { busy = false; });
     }
     t = setInterval(look, 2000); look();
@@ -400,15 +468,18 @@
     var bare = ME && !Object.keys(ED).some(function (e) { return KEYS[e]; });
     if (j && Date.now() - j.at < 1200000 && (!ME || bare) && (!sec || sec === j.sec)) return waitView(j);
     if (j) del('join').catch(function () {});
-    if (sec && (!ME || bare || (/iPhone|iPad/.test(uaName()) && !navigator.standalone))) return joinView(sec);
-    if (ME && sec && navigator.standalone) { history.replaceState(null, '', location.pathname); return load(); }      // the icon's own address
+    if (sec && ME && !bare && APPLE && !STAND) return appSteps();
+    if (sec && (!ME || bare)) return joinView(sec);
+    if (ME && sec && STAND) { history.replaceState(null, '', location.pathname); return load(); }      // the icon's own address
     if (ME && sec) { history.replaceState(null, '', location.pathname); return load().then(function () { if (ME) say('This browser is already one of the owner’s and has a data key. Open the code on the other device.'); }); }
     return ME ? load() : setup();
   }).catch(function (e) { say(e.message, 'warn'); });
   /* a new request shows by itself while the page is open */
-  setInterval(function () { if (ME && D && !document.hidden && TAB === 'req' && !document.querySelector('.ask') && !(document.activeElement && /INPUT|TEXTAREA/.test(document.activeElement.tagName))) load().catch(function () {}); }, 20000);
+  setInterval(function () { if (ME && D && !PBUSY && !document.hidden && TAB === 'req' && !document.querySelector('.ask') && !(document.activeElement && /INPUT|TEXTAREA/.test(document.activeElement.tagName))) load().catch(function () {}); }, 20000);
   setInterval(askOwner, 2500);
   document.addEventListener('visibilitychange', askOwner);
+  if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', function (e) { if (!ME || !D) return; if (e.data && e.data.t === 'open') { TAB = 'req'; PICK = ''; } load().catch(function () {}); });
+  document.addEventListener('visibilitychange', function () { if (!document.hidden && ME && D && TAB === 'req') load().catch(function () {}); });
   window.addEventListener('hashchange', function () { if (/#add=/.test(location.hash)) location.reload(); });
 })();
 </script>

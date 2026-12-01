@@ -34,7 +34,7 @@
     add('link', { rel: 'icon', href: 'icon-192.png?v=29400084' });
     add('meta', { name: 'apple-mobile-web-app-title', content: 'CRM GE' });
     add('meta', { name: 'application-name', content: 'CRM GE' });
-    if (!ios) add('link', { rel: 'manifest', href: 'reader.webmanifest' });
+    if (!ios || '/gate/crmge') add('link', { rel: 'manifest', href: 'reader.webmanifest' });
     /* r17: on an iPhone, in a Safari tab, the address of this page gets the access link (#k=...), so that an icon added
        from here works also as a Home Screen web app (which has storage of its own). Nothing goes to the network: the
        part after # stays in the browser. */

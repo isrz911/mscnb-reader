@@ -15,7 +15,7 @@
      POST /gate/<ed>/state  {did, n, log, need, sig}                -> {st: code|wait|ok|off|dup|unknown, n, t, exp, lease, wrap}
      GET  /gate/<ed>/data[/ph[/<pack>]]   X-Dev, X-Ticket           -> as functions/data
      POST /gate/admin/<op>  X-Adm, X-Time, X-Sig                    -> reg, list, allow, deny, off, block, unblock, expect, policy, log,
-                                                                       invite, invited, add, uninvite, join, joined, drop
+                                                                       invite, invited, add, uninvite, join, joined, drop, push, pushtest
 
    "n" changes at every look: a copy of the whole browser profile on another computer soon presents an old "n" and both are
    stopped (dup) until the owner allows the device again. One lost answer is no reason (the n before is accepted once).
@@ -23,7 +23,13 @@
    One more browser for the owner (01.12.2026): a working panel makes a secret and shows it as a QR code (in the part of the
    address after "#", which never comes here); here is only the number made of it (id). The new browser sends its public keys
    with a seal made with the secret (mac), the panel checks the seal and the owner presses Add; the data keys go over wrapped
-   for that browser, with the secret mixed in, and are deleted here as soon as they were taken. 10 minutes, one browser. */
+   for that browser, with the secret mixed in, and are deleted here as soon as they were taken. 10 minutes, one browser.
+   "Make it an app on this phone" (r31): the same, agreed to beforehand: the panel leaves the data keys here, encrypted with a
+   key made of the secret, and the first one who comes with the secret (the new icon on the same phone) is an owner at once.
+
+   r31 (01.12.2026, the owner's decision): without e-mails. With no mail set up a request goes straight to the owner, who asks
+   the person for the number on the screen. The owner's app gets a notification (Web Push, encrypted for that app; the key of
+   the sender is made here and kept in D1, "vapid"). */
 const HDR = { 'Cache-Control': 'no-store, private', 'X-Robots-Tag': 'noindex, nofollow', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff' };
 const TICKET = 15 * 60 * 1000, CODE_LIFE = 15 * 60 * 1000, HOUR = 3600000, INVITE = 10 * 60 * 1000;
 /* The mail domains that may ask: first from the setting GATE_DOMAINS ("a.com b.com"), then as saved on the owner's page. Per person at
@@ -87,6 +93,7 @@ function schema(db) {
     'CREATE TABLE IF NOT EXISTS admins (id TEXT PRIMARY KEY, name TEXT, pubs TEXT, since INTEGER)',
     'CREATE TABLE IF NOT EXISTS policy (k TEXT PRIMARY KEY, v TEXT)',
     'CREATE TABLE IF NOT EXISTS invites (id TEXT PRIMARY KEY, adm TEXT, made INTEGER, st TEXT, name TEXT, ua TEXT, land TEXT, pubs TEXT, pube TEXT, mac TEXT, eph TEXT, iv TEXT, wrap TEXT)',
+    'CREATE TABLE IF NOT EXISTS push (adm TEXT PRIMARY KEY, url TEXT, p256 TEXT, auth TEXT, since INTEGER, ok INTEGER, bad INTEGER)',
   ].map((s) => db.prepare(s))).catch((e) => { ready = null; throw e; });
   return ready;
 }
@@ -111,6 +118,55 @@ async function send(c, msg) {
   await log(c, ok ? 'mailok' : 'mailerr', { mail: msg.kind === 'admin' ? '' : msg.to, info: msg.kind }).run();
   return ok;
 }
+/* ---------------------------------------------------------------- notifications for the owner's app (Web Push, RFC 8291 / 8292) */
+const b64u = (u) => { let s = ''; for (const x of new Uint8Array(u)) s += String.fromCharCode(x); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); };
+const join = (...a) => { const u = new Uint8Array(a.reduce((n, x) => n + x.length, 0)); let o = 0; for (const x of a) { u.set(x, o); o += x.length; } return u; };
+const PUSHHOST = /(^|\.)(push\.apple\.com|fcm\.googleapis\.com|push\.services\.mozilla\.com|notify\.windows\.com)$/;
+async function vapid(c) {
+  const get = async () => { const r = await c.db.prepare("SELECT v FROM policy WHERE k = 'vapid'").first(); return r ? JSON.parse(r.v) : null; };
+  let v = await get();
+  if (!v) {
+    const k = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+    await c.db.prepare("INSERT OR IGNORE INTO policy (k, v) VALUES ('vapid', ?)").bind(JSON.stringify({ pub: b64u(await crypto.subtle.exportKey('raw', k.publicKey)), key: await crypto.subtle.exportKey('jwk', k.privateKey) })).run();
+    v = await get();
+  }
+  return v;
+}
+async function hkdf(salt, ikm, info, n) {
+  const k = await crypto.subtle.importKey('raw', ikm, 'HKDF', false, ['deriveBits']);
+  return new Uint8Array(await crypto.subtle.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt, info }, k, n * 8));
+}
+async function pushOne(c, v, s, msg) {
+  const ua = unb(s.p256), eph = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']), as = new Uint8Array(await crypto.subtle.exportKey('raw', eph.publicKey));
+  const ecdh = new Uint8Array(await crypto.subtle.deriveBits({ name: 'ECDH', public: await crypto.subtle.importKey('raw', ua, { name: 'ECDH', namedCurve: 'P-256' }, false, []) }, eph.privateKey, 256));
+  const ikm = await hkdf(unb(s.auth), ecdh, join(TE.encode('WebPush: info\0'), ua, as), 32), salt = crypto.getRandomValues(new Uint8Array(16));
+  const cek = await crypto.subtle.importKey('raw', await hkdf(salt, ikm, TE.encode('Content-Encoding: aes128gcm\0'), 16), 'AES-GCM', false, ['encrypt']);
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: await hkdf(salt, ikm, TE.encode('Content-Encoding: nonce\0'), 12) }, cek, join(TE.encode(JSON.stringify(msg)), new Uint8Array([2]))));
+  const part = (o) => b64u(TE.encode(JSON.stringify(o))), head = part({ typ: 'JWT', alg: 'ES256' }) + '.' + part({ aud: new URL(s.url).origin, exp: Math.floor(c.now / 1000) + 12 * 3600, sub: c.origin + '/access/' });
+  const sk = await crypto.subtle.importKey('jwk', v.key, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']), jwt = head + '.' + b64u(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, sk, TE.encode(head)));
+  const req = { method: 'POST', body: join(salt, new Uint8Array([0, 0, 16, 0, 65]), as, ct), headers: { Authorization: `vapid t=${jwt}, k=${v.pub}`, TTL: '86400', Urgency: 'high', 'Content-Encoding': 'aes128gcm', 'Content-Type': 'application/octet-stream' }, signal: AbortSignal.timeout(15000), redirect: 'manual' };
+  const r = await (c.env.PUSH || fetch)(s.url, req);                           // c.env.PUSH: tests
+  return r.status;
+}
+/* to every owner's app that asked for it; not more than 40 an hour. Returns {sent, failed}. only: one app (a test) */
+async function push(c, msg, only) {
+  const out = { sent: 0, failed: 0 };
+  try {
+    const l = await c.db.prepare('SELECT push.* FROM push JOIN admins ON admins.id = push.adm' + (only ? ' WHERE adm = ?' : '')).bind(...(only ? [only] : [])).all();
+    if (!l.results.length) return out;
+    if (!only && (await c.db.prepare("SELECT COUNT(*) AS n FROM log WHERE ev = 'push' AND at > ?").bind(c.now - HOUR).first()).n >= 40) return out;
+    const v = await vapid(c);
+    for (const s of l.results.slice(0, 6)) {
+      let st = 0;
+      try { st = await pushOne(c, v, s, msg); } catch (e) { st = 0; }
+      if (st >= 200 && st < 300) out.sent++; else out.failed++;
+      await (st === 404 || st === 410 ? c.db.prepare('DELETE FROM push WHERE adm = ?').bind(s.adm)                     // the app is gone or the person said no
+        : st >= 200 && st < 300 ? c.db.prepare('UPDATE push SET ok = ?, bad = 0 WHERE adm = ?').bind(c.now, s.adm) : c.db.prepare('UPDATE push SET bad = ? WHERE adm = ?').bind(c.now, s.adm)).run();
+    }
+    await log(c, 'push', { info: msg.kind + ' ' + out.sent + '/' + out.failed }).run();
+  } catch (e) { out.failed++; }
+  return out;
+}
 const TITLE = { crmge: 'CRM MSC GE', deckmap: 'MSC Deck Map' };
 function codeMail(ed, lang, code, to) {
   const t = TITLE[ed] || 'MSC', it = lang === 'it';
@@ -126,16 +182,18 @@ async function newCode(c, d) {
 }
 /* not more than 5 codes an hour to one address, 15 from one network, 200 a day in all */
 async function slow(c, mail) {
-  const q = (w, v, ms) => c.db.prepare(`SELECT COUNT(*) AS n FROM log WHERE ev IN ('code', 'refused') AND at > ?${w}`).bind(...[c.now - ms].concat(v)).first();
+  const q = (w, v, ms) => c.db.prepare(`SELECT COUNT(*) AS n FROM log WHERE ev IN ('code', 'refused', 'nomail') AND at > ?${w}`).bind(...[c.now - ms].concat(v)).first();
   const [a, b, d] = await Promise.all([q(' AND mail = ?', [mail], HOUR), q(' AND ip = ?', [c.ip], HOUR), q('', [], 24 * HOUR)]);
   return a.n >= 5 || b.n >= 15 || d.n >= 200;
 }
 async function waiting(c, d, proof) {
   await c.db.batch([c.db.prepare("UPDATE devices SET st = 'wait', proof = ?, code = NULL WHERE id = ?").bind(proof, d.id), log(c, proof ? 'proved' : 'nomail', { did: d.id, mail: d.mail, info: d.name })]);
-  if (c.env.ADMIN_MAIL) await send(c, { kind: 'admin', to: c.env.ADMIN_MAIL, subject: `${TITLE[c.ed]}: access request, ${d.name}`,
+  c.waitUntil(push(c, { kind: 'ask', title: 'Access request: ' + d.name, body: d.mail + '\n' + d.ua + '\nNumber ' + numOf(d.id), tag: 'ask-' + d.id }));
+  if (c.env.ADMIN_MAIL && mailSet(c)) await send(c, { kind: 'admin', to: c.env.ADMIN_MAIL, subject: `${TITLE[c.ed]}: access request, ${d.name}`,
     text: `${d.name} <${d.mail}>\n${d.ua}\nNumber ${numOf(d.id)}\nMailbox ${proof ? 'proved by the code' : 'NOT proved (no mail came): call and compare the number'}\n\nAllow or refuse: ${c.origin}/access/` });
 }
 
+const mailSet = (c) => !!(c.env.MAIL || c.env.MAIL_URL);
 async function start(c, b) {
   const mail = mailOf(b.mail), name = clean(b.name, 60);
   if (!mail || name.length < 2 || !(await point(b.pubs, 'ECDSA')) || !(await point(b.pube, 'ECDH'))) return J({ st: 'bad' }, 400);
@@ -151,6 +209,7 @@ async function start(c, b) {
   await c.db.prepare('INSERT INTO devices (id, ed, mail, name, ua, kind, lang, st, pubs, pube, made, n1, land) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ' +
     'ON CONFLICT (id) DO UPDATE SET mail = excluded.mail, name = excluded.name, lang = excluded.lang, n1 = excluded.n1')
     .bind(id, c.ed, mail, name, d.ua, kindOf(d.ua), d.lang, 'code', b.pubs, b.pube, c.now, d.n1, c.land).run();
+  if (!mailSet(c)) { await waiting(c, d, 0); return J({ st: 'wait', did: id, n: d.n1, num: numOf(id) }); }
   return J({ st: (await newCode(c, d)) ? 'code' : 'mail', did: id, n: d.n1, num: numOf(id) });
 }
 
@@ -164,7 +223,8 @@ async function state(c, b, d) {
   const isNew = b.n === d.n1, isPrev = !!d.n0 && b.n === d.n0;
   if (!isNew && !isPrev && !d.reset) {
     await c.db.batch([c.db.prepare("UPDATE devices SET st = 'dup', tk = NULL WHERE id = ?").bind(d.id), log(c, 'dup', { did: d.id, mail: d.mail, info: c.land })]);
-    if (c.env.ADMIN_MAIL) await send(c, { kind: 'admin', to: c.env.ADMIN_MAIL, subject: `${TITLE[c.ed]}: one device key in two places, ${d.name}`, text: `${d.name} <${d.mail}>, number ${numOf(d.id)}. Both are stopped. ${c.origin}/access/` });
+    c.waitUntil(push(c, { kind: 'dup', title: 'One device key in two places', body: d.name + ', ' + d.mail + '\nBoth are stopped. Number ' + numOf(d.id), tag: 'dup-' + d.id }));
+    if (c.env.ADMIN_MAIL && mailSet(c)) await send(c, { kind: 'admin', to: c.env.ADMIN_MAIL, subject: `${TITLE[c.ed]}: one device key in two places, ${d.name}`, text: `${d.name} <${d.mail}>, number ${numOf(d.id)}. Both are stopped. ${c.origin}/access/` });
     return back('dup');
   }
   const pol = await policy(c.db), n = rand(12), t = rand(24);
@@ -266,7 +326,15 @@ async function admin(c, op, raw) {
   if (op === 'join') {                                                         // a new browser of the owner, with the code of a working panel
     if (!(await point(b.pubs, 'ECDSA')) || !(await point(b.pube, 'ECDH')) || !(await signed(b.pubs, text, sig))) return J({ st: 'bad' }, 403);
     const mine = live && inv.st === 'ask' && inv.pubs === b.pubs && inv.pube === b.pube;
-    const r = live && inv.st === 'new' ? await c.db.prepare("UPDATE invites SET st = 'ask', name = ?, ua = ?, land = ?, pubs = ?, pube = ?, mac = ? WHERE id = ? AND st = 'new'")
+    if (live && inv.st === 'new' && inv.wrap) {                                // agreed to beforehand: only once
+      const u = await c.db.prepare("UPDATE invites SET st = 'ok', name = ?, ua = ?, land = ?, pubs = ?, pube = ? WHERE id = ? AND st = 'new'").bind(clean(b.name, 40) || 'Owner', clean(b.ua, 120), c.land, b.pubs, b.pube, b.id).run();
+      if (u.meta && u.meta.changes) {
+        await c.db.batch([c.db.prepare('INSERT OR REPLACE INTO admins (id, name, pubs, since) VALUES (?, ?, ?, ?)').bind((await sha(b.pubs)).slice(0, 24), clean(b.name, 40) || 'Owner', b.pubs, c.now), log(c, 'admin-new', { info: clean(b.name, 40) + ' (' + clean(b.ua, 120) + '), an app made on the same device' })]);
+        c.waitUntil(push(c, { kind: 'admin', title: 'A browser was added to the owner panel', body: clean(b.name, 40) + '. Not you? Remove it in Settings.', tag: 'admin' }));
+        return J({ st: 'ok', auto: 1, iv: inv.iv, wrap: inv.wrap });
+      }
+    }
+    const r = live && inv.st === 'new' && !inv.wrap ? await c.db.prepare("UPDATE invites SET st = 'ask', name = ?, ua = ?, land = ?, pubs = ?, pube = ?, mac = ? WHERE id = ? AND st = 'new'")
       .bind(clean(b.name, 40) || 'Owner', clean(b.ua, 120), c.land, b.pubs, b.pube, clean(b.mac, 60), b.id).run() : null;
     if (!mine && !(r && r.meta && r.meta.changes)) { await log(c, 'admin-refused', { info: 'code of a panel: used, too old or unknown' }).run(); return J({ st: 'late' }, 403); }
     return J({ st: 'ok' });
@@ -284,9 +352,9 @@ async function admin(c, op, raw) {
   if (op === 'list') {
     const [p, d, l, pol, mo, me, adm] = await Promise.all([c.db.prepare('SELECT * FROM people ORDER BY name').all(),
       c.db.prepare('SELECT id, ed, mail, name, ua, kind, st, proof, pube, made, allowed, seen, looks, land FROM devices ORDER BY made DESC LIMIT 500').all(),
-      c.db.prepare("SELECT * FROM log WHERE ev <> 'mailok' ORDER BY id DESC LIMIT ?").bind(Math.min(1000, +b.log || 200)).all(), policy(c.db),
+      c.db.prepare("SELECT * FROM log WHERE ev NOT IN ('mailok', 'push') ORDER BY id DESC LIMIT ?").bind(Math.min(1000, +b.log || 200)).all(), policy(c.db),
       c.db.prepare("SELECT MAX(at) AS t FROM log WHERE ev = 'mailok'").first(), c.db.prepare("SELECT MAX(at) AS t, MIN(at) AS f FROM log WHERE ev = 'mailerr' AND at > COALESCE((SELECT MAX(at) FROM log WHERE ev = 'mailok'), 0)").first(), c.db.prepare('SELECT id, name, since FROM admins ORDER BY since').all()]);
-    return J({ st: 'ok', now: c.now, people: p.results, devices: d.results.map((x) => Object.assign(x, { num: numOf(x.id) })), log: l.results.map((x) => { delete x.ip; return x; }), policy: pol, admin: a.name, me: a.id, admins: adm.results, mail: { set: !!(c.env.MAIL || c.env.MAIL_URL), ok: mo.t || 0, bad: me.t || 0, since: me.f || 0 } });
+    return J({ st: 'ok', now: c.now, people: p.results, devices: d.results.map((x) => Object.assign(x, { num: numOf(x.id) })), log: l.results.map((x) => { delete x.ip; return x; }), policy: pol, admin: a.name, me: a.id, admins: adm.results, push: { key: (await vapid(c)).pub, mine: (await c.db.prepare('SELECT since, ok, bad, url FROM push WHERE adm = ?').bind(a.id).first()) || null }, mail: { set: !!(c.env.MAIL || c.env.MAIL_URL), ok: mo.t || 0, bad: me.t || 0, since: me.f || 0 } });
   }
   if (op === 'allow') {
     const d = await dev(b.did);
@@ -318,10 +386,19 @@ async function admin(c, op, raw) {
     if (op === 'block') list.push(c.db.prepare("UPDATE devices SET st = 'off', tk = NULL, wrap = NULL WHERE mail = ? AND st <> 'no'").bind(m));
     return done(list);
   }
+  if (op === 'push') {
+    if (!b.url) return done([c.db.prepare('DELETE FROM push WHERE adm = ?').bind(a.id)]);
+    let h = '';
+    try { const x = new URL(String(b.url)); h = x.protocol === 'https:' || c.env.PUSH ? x.hostname : ''; } catch (e) { h = ''; }
+    if (!(PUSHHOST.test(h) || (c.env.PUSH && h === '127.0.0.1')) || String(b.url).length > 1000 || !(await point(b.p256, 'ECDH')) || !/^[A-Za-z0-9_-]{22}$/.test(b.auth || '')) return J({ st: 'bad' }, 400);
+    return done([c.db.prepare('INSERT OR REPLACE INTO push (adm, url, p256, auth, since, ok, bad) VALUES (?, ?, ?, ?, ?, 0, 0)').bind(a.id, String(b.url), b.p256, b.auth, c.now)]);
+  }
+  if (op === 'pushtest') return J(Object.assign({ st: 'ok' }, await push(c, { kind: 'test', title: 'MSC Access', body: 'Notifications work on this device.', tag: 'test' }, a.id)));
   if (op === 'mailtest') return J({ st: 'ok', sent: c.env.ADMIN_MAIL ? await send(c, { kind: 'admin', to: c.env.ADMIN_MAIL, subject: 'Access: test of the e-mails', text: 'The e-mails of the access page work.\n' + c.origin + '/access/' }) : false });
   if (op === 'invite') {
     if (!/^[0-9a-f]{32}$/.test(b.id || '')) return J({ st: 'bad' }, 400);
-    await c.db.batch([c.db.prepare('DELETE FROM invites'), c.db.prepare("INSERT INTO invites (id, adm, made, st) VALUES (?, ?, ?, 'new')").bind(b.id, a.id, c.now), log(c, 'admin-invite', { info: 'made on ' + a.name })]);
+    if (b.wrap && !(String(b.iv || '').length < 40 && b.iv && String(b.wrap).length < 1200)) return J({ st: 'bad' }, 400);
+    await c.db.batch([c.db.prepare('DELETE FROM invites'), c.db.prepare("INSERT INTO invites (id, adm, made, st, iv, wrap) VALUES (?, ?, ?, 'new', ?, ?)").bind(b.id, a.id, c.now, b.wrap ? String(b.iv) : null, b.wrap ? String(b.wrap) : null), log(c, 'admin-invite', { info: 'made on ' + a.name })]);
     return J({ st: 'ok', till: c.now + INVITE, now: c.now });
   }
   if (op === 'invited') return J(live && inv.adm === a.id ? { st: 'ok', state: inv.st, name: inv.name, ua: inv.ua, land: inv.land, pubs: inv.pubs, pube: inv.pube, mac: inv.mac } : { st: 'ok', state: 'gone' });
@@ -330,17 +407,18 @@ async function admin(c, op, raw) {
     return done([c.db.prepare('DELETE FROM invites WHERE id = ?').bind(inv.id)].concat(inv.st === 'ask' ? [log(c, 'admin-refused', { info: 'on ' + a.name + ': ' + inv.name + ', ' + inv.ua })] : []));
   }
   if (op === 'add') {                                                          // the key that the panel has checked, not just any that is here now
-    if (!live || inv.st !== 'ask' || inv.adm !== a.id || !same(b.pubs, inv.pubs) || !same(b.pube, inv.pube)) return J({ st: 'bad' }, 400);
+    if (!live || inv.st !== 'ask' || inv.wrap || inv.adm !== a.id || !same(b.pubs, inv.pubs) || !same(b.pube, inv.pube)) return J({ st: 'bad' }, 400);
     if (!(b.eph && b.iv && b.wrap && String(b.iv).length < 40 && String(b.wrap).length < 1200 && (await point(b.eph, 'ECDH')))) return J({ st: 'bad' }, 400);
     await c.db.batch([c.db.prepare('INSERT OR REPLACE INTO admins (id, name, pubs, since) VALUES (?, ?, ?, ?)').bind((await sha(inv.pubs)).slice(0, 24), inv.name, inv.pubs, c.now),
       c.db.prepare("UPDATE invites SET st = 'ok', eph = ?, iv = ?, wrap = ? WHERE id = ?").bind(b.eph, b.iv, b.wrap, inv.id), log(c, 'admin-new', { info: inv.name + ' (' + inv.ua + '), added on ' + a.name })]);
-    if (c.env.ADMIN_MAIL) await send(c, { kind: 'admin', to: c.env.ADMIN_MAIL, subject: 'Access: a browser was added to the owner panel', text: `${inv.name} (${inv.ua}, ${inv.land}), added on ${a.name}.\nIf it was not you: remove it in Settings, ${c.origin}/access/` });
+    c.waitUntil(push(c, { kind: 'admin', title: 'A browser was added to the owner panel', body: inv.name + ', added on ' + a.name + '. Not you? Remove it in Settings.', tag: 'admin' }));
+    if (c.env.ADMIN_MAIL && mailSet(c)) await send(c, { kind: 'admin', to: c.env.ADMIN_MAIL, subject: 'Access: a browser was added to the owner panel', text: `${inv.name} (${inv.ua}, ${inv.land}), added on ${a.name}.\nIf it was not you: remove it in Settings, ${c.origin}/access/` });
     return J({ st: 'ok' });
   }
   if (op === 'drop') {
     const x = await c.db.prepare('SELECT * FROM admins WHERE id = ?').bind(String(b.aid || '')).first();
     if (!x || x.id === a.id) return J({ st: 'bad' }, 400);
-    return done([c.db.prepare('DELETE FROM admins WHERE id = ?').bind(x.id), c.db.prepare('DELETE FROM invites WHERE adm = ?').bind(x.id), log(c, 'admin-off', { info: x.name + ', removed on ' + a.name })]);
+    return done([c.db.prepare('DELETE FROM admins WHERE id = ?').bind(x.id), c.db.prepare('DELETE FROM invites WHERE adm = ?').bind(x.id), c.db.prepare('DELETE FROM push WHERE adm = ?').bind(x.id), log(c, 'admin-off', { info: x.name + ', removed on ' + a.name })]);
   }
   if (op === 'policy') {
     const p = { domains: domainsOf((Array.isArray(b.domains) ? b.domains : []).join(' ')), lease: Math.max(1, Math.min(365, Math.round(+b.lease || 30))), one: b.one !== false };
