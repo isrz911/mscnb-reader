@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow">
+<title>Access</title>
+<!-- The owner's page (01.12.2026, functions/gate/[[path]].js): who asked for access, who has it, what was opened. It holds no
+     secret: it works only in a browser that was set up as the owner's. Everything other people typed is shown as text only. -->
+<style>
+  :root { --ink: #000A3C; --bg: #F4F2EE; --card: #fff; --mut: #5c6275; --line: #e4e0d7; --err: #b3261e; --ok: #1e7a3a; --warn: #8a5200; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { background: var(--ink); color: #fff; padding: calc(12px + env(safe-area-inset-top)) 16px 0; }
+  header b { font-size: 18px; } header span { opacity: .75; font-size: 13px; margin-left: 8px; }
+  nav { display: flex; gap: 18px; margin-top: 8px; } nav button { background: none; border: 0; border-bottom: 3px solid transparent; color: #fff; opacity: .7; font: inherit; font-size: 15px; padding: 8px 0; cursor: pointer; }
+  nav button.on { opacity: 1; border-color: #C9A86A; }
+  main { max-width: 760px; margin: 0 auto; padding: 14px 16px 40px; }
+  h2 { font-size: 15px; margin: 20px 0 8px; color: var(--mut); font-weight: 600; }
+  .c { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin: 0 0 10px; }
+  .top { display: flex; gap: 12px; justify-content: space-between; align-items: flex-start; } .top b { font-size: 17px; } .num { font-size: 22px; font-weight: 700; letter-spacing: .08em; font-variant-numeric: tabular-nums; }
+  .m { color: var(--mut); font-size: 14px; overflow-wrap: anywhere; } .ok { color: var(--ok); } .err { color: var(--err); } .warn { color: var(--warn); }
+  .b { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; } button.x { border: 1px solid #cfc9bb; background: #fff; border-radius: 8px; padding: 9px 16px; font: inherit; font-weight: 600; color: var(--ink); cursor: pointer; }
+  button.x.p { background: var(--ink); color: #fff; border-color: var(--ink); } button.x.d { color: var(--err); } button.x:disabled { opacity: .5; }
+  .dev { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 10px; display: flex; justify-content: space-between; gap: 10px; align-items: center; }
+  .row { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 10px; padding: 7px 0; border-bottom: 1px solid var(--line); font-size: 14px; overflow-wrap: anywhere; }
+  input, textarea { width: 100%; padding: 11px 12px; border: 1px solid #c9c5bb; border-radius: 8px; font: inherit; margin: 4px 0 10px; } label { display: block; font-size: 14px; color: var(--mut); }
+  #msg { position: sticky; top: 0; padding: 10px 16px; background: #fff4d6; color: #4a3500; } .hide { display: none !important; }
+</style>
+</head>
+<body>
+<header><b>Access</b><span id="who"></span><nav id="nav"></nav></header>
+<div id="msg" class="hide" role="status"></div>
+<main id="main"></main>
+<script>
+(function () {
+  'use strict';
+  var S = crypto.subtle, TE = new TextEncoder(), $ = function (id) { return document.getElementById(id); };
+  var ME = null, D = null, TAB = 'req', KEYS = {}, PICK = '', ED = { crmge: 'CRM MSC GE', deckmap: 'MSC Deck Map' };
+  function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; }
+  function add(p) { for (var i = 1; i < arguments.length; i++) if (arguments[i]) p.appendChild(arguments[i]); return p; }
+  function b64u(buf) { var u = new Uint8Array(buf), s = ''; for (var i = 0; i < u.length; i++) s += String.fromCharCode(u[i]); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
+  function unb(s) { s = String(s).replace(/-/g, '+').replace(/_/g, '/'); while (s.length % 4) s += '='; return Uint8Array.from(atob(s), function (c) { return c.charCodeAt(0); }); }
+  function hex(buf) { return Array.prototype.map.call(new Uint8Array(buf), function (b) { return (b < 16 ? '0' : '') + b.toString(16); }).join(''); }
+  function sha(t) { return S.digest('SHA-256', TE.encode(t)).then(hex); }
+  function db() { return new Promise(function (res, rej) { var q = indexedDB.open('msc-access', 1); q.onupgradeneeded = function () { q.result.createObjectStore('kv'); }; q.onsuccess = function () { res(q.result); }; q.onerror = function () { rej(q.error); }; }); }
+  function kv(mode, fn) { return db().then(function (d) { return new Promise(function (res, rej) { var t = d.transaction('kv', mode), q = fn(t.objectStore('kv')); t.oncomplete = function () { res(q && q.result); d.close(); }; t.onerror = t.onabort = function () { rej(t.error); }; }); }); }
+  function get(k) { return kv('readonly', function (s) { return s.get(k); }); }
+  function put(k, v) { return kv('readwrite', function (s) { return s.put(v, k); }); }
+  /* the key of an edition from the reader of the same site, if the owner uses it in this browser; nothing is created there */
+  function fromReader(ed) {
+    return new Promise(function (res) {
+      var q = indexedDB.open('msc-reader:/' + ed + '/');
+      q.onupgradeneeded = function () { q.transaction.abort(); };
+      q.onerror = q.onblocked = function () { res(''); };
+      q.onsuccess = function () {
+        var d = q.result;
+        try {
+          var g = d.transaction('kv', 'readonly').objectStore('kv').get('cfg');
+          g.onsuccess = function () { var k = g.result && g.result.k; d.close(); res(typeof k === 'string' && unb(k).length === 32 ? k : ''); };
+          g.onerror = function () { d.close(); res(''); };
+        } catch (e) { d.close(); res(''); }
+      };
+    });
+  }
+  function say(t, cls) { $('msg').textContent = t || ''; $('msg').className = t ? (cls || '') : 'hide'; }
+  function call(op, o, dev) {
+    var raw = JSON.stringify(o || {}), time = Date.now(), m = dev || ME;
+    return sha(raw).then(function (h) { return S.sign({ name: 'ECDSA', hash: 'SHA-256' }, m.sg, TE.encode('admin|' + op + '|' + time + '|' + h)); }).then(function (sig) {
+      return fetch('/gate/admin/' + op, { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json', 'X-Adm': m.id || '', 'X-Time': String(time), 'X-Sig': b64u(sig) }, body: raw });
+    }).then(function (r) { return r.json().catch(function () { throw new Error('HTTP ' + r.status); }); }).then(function (j) {
+      if (j.st !== 'ok') throw new Error(j.st === 'time' ? 'the clock of this device is wrong' : j.st === 'no' ? 'this browser is not set up as the owner’s' : 'refused (' + j.st + ')');
+      return j;
+    });
+  }
+  /* the data key for this one device: enc and mac keys of the edition, readable only with the device's private half */
+  function wrap(ed, did, pube) {
+    var k = KEYS[ed];
+    if (!k) return Promise.reject(new Error('the data key of ' + ED[ed] + ' is not on this page yet: Settings'));
+    var m = unb(k), eph;
+    function d(l) { var u = new Uint8Array(m.length + 3); u.set(m); u.set(TE.encode(l), m.length); return S.digest('SHA-256', u); }
+    return Promise.all([S.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']), S.importKey('raw', unb(pube), { name: 'ECDH', namedCurve: 'P-256' }, false, []), d('enc'), d('mac')]).then(function (a) {
+      var both = new Uint8Array(64), iv = crypto.getRandomValues(new Uint8Array(12));
+      both.set(new Uint8Array(a[2]), 0); both.set(new Uint8Array(a[3]), 32);
+      return S.exportKey('raw', a[0].publicKey).then(function (p) { eph = b64u(p); return S.deriveBits({ name: 'ECDH', public: a[1] }, a[0].privateKey, 256); })
+        .then(function (bits) { return S.importKey('raw', bits, 'HKDF', false, ['deriveKey']); })
+        .then(function (hk) { return S.deriveKey({ name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(32), info: TE.encode('mscnb-wrap-v1|' + did) }, hk, { name: 'AES-GCM', length: 256 }, false, ['encrypt']); })
+        .then(function (kek) { return S.encrypt({ name: 'AES-GCM', iv: iv }, kek, both); })
+        .then(function (w) { return { did: did, eph: eph, iv: b64u(iv), wrap: b64u(w) }; });
+    });
+  }
+  function two(n) { return (n < 10 ? '0' : '') + n; }
+  function when(t) { if (!t) return 'never'; var d = new Date(t), n = new Date(), day = d.toDateString() === n.toDateString() ? 'today' : two(d.getDate()) + '.' + two(d.getMonth() + 1); return day + ' ' + two(d.getHours()) + ':' + two(d.getMinutes()); }
+  function btn(text, cls, fn, ask) {
+    var b = el('button', 'x ' + (cls || ''), text);
+    b.onclick = function () { if (ask && !confirm(ask)) return; b.disabled = true; say(''); Promise.resolve().then(fn).then(load).catch(function (e) { say(e.message, 'warn'); }).then(function () { b.disabled = false; }); };
+    return b;
+  }
+  var EV = { code: 'asked for a code', proved: 'mailbox proved', nomail: 'no e-mail came, asks anyway', allow: 'access given', 'allow-again': 'device confirmed again', deny: 'refused', off: 'device closed', block: 'person closed', unblock: 'person opened again', expect: 'expected',
+    refused: 'refused', badcode: 'wrong code', mailerr: 'the e-mail could not be sent', data: 'took new data', open: 'opened', 'open-off': 'opened without network', dup: 'DEVICE KEY IN TWO PLACES', policy: 'rules changed', 'admin-new': 'owner’s browser added', 'admin-refused': 'owner’s page: wrong start secret' };
+  function devRow(x, btns) {
+    var l = el('div'); add(l, el('div', '', x.ua || 'device'), el('div', 'm', x.num + '  ·  ' + ED[x.ed] + '  ·  ' + (x.st === 'ok' ? 'last look ' + when(x.seen) + (x.land ? ', ' + x.land : '') : x.st === 'dup' ? 'on hold: key in two places' : x.st === 'off' ? 'closed' : x.st === 'no' ? 'refused' : x.st)));
+    return add(el('div', 'dev'), l, add.apply(null, [el('div', 'b')].concat(btns)));
+  }
+  function nameOf(m) { var p = D.people.filter(function (y) { return y.mail === m && y.name; })[0] || D.devices.filter(function (y) { return y.mail === m; })[0]; return p ? p.name : m; }
+  var VIEW = {
+    req: function (m) {
+      var list = D.devices.filter(function (x) { return x.st === 'wait'; }), code = D.devices.filter(function (x) { return x.st === 'code' && D.now - x.made < 86400000; }), dup = D.devices.filter(function (x) { return x.st === 'dup'; });
+      if (!list.length) m.appendChild(el('p', 'm', 'Nobody is waiting.'));
+      list.forEach(function (x) {
+        var who = D.people.filter(function (p) { return p.mail === x.mail; })[0], other = D.devices.filter(function (y) { return y.mail === x.mail && y.ed === x.ed && y.kind === x.kind && y.id !== x.id && (y.st === 'ok' || y.st === 'dup'); })[0], has = D.devices.filter(function (y) { return y.mail === x.mail && y.ed === x.ed && y.kind !== x.kind && y.st === 'ok'; }).map(function (y) { return y.ua; }).join('; '), c = el('div', 'c'), l = el('div');
+        add(l, el('b', '', x.name), el('div', 'm', x.mail), el('div', 'm', x.ua + '  ·  ' + ED[x.ed] + (x.land ? '  ·  ' + x.land : '') + '  ·  ' + when(x.made)),
+          el('div', x.proof ? 'ok' : 'err', x.proof ? 'Mailbox proved by the code' : 'Mailbox NOT proved: call the person and compare the number'),
+          who && who.st === 'expect' ? el('div', 'ok', 'You expect this person') : null, has ? el('div', 'm', 'Also has access on: ' + has) : null, other ? el('div', 'warn', (D.policy.one ? 'Has access on another ' + (x.kind === 'm' ? 'mobile device' : 'computer') + ', it will be closed: ' : 'Has access on another device: ') + other.ua + ', ' + other.num + ', last look ' + when(other.seen)) : null);
+        add(c, add(el('div', 'top'), l, el('div', 'num', x.num)), add(el('div', 'b'),
+          btn(other && D.policy.one ? 'Allow, close the other' : 'Allow', 'p', function () { return wrap(x.ed, x.id, x.pube).then(function (w) { return call('allow', w); }); }, x.proof ? '' : 'The mailbox is not proved. Did you compare the number ' + x.num + ' with ' + x.name + '?'),
+          btn('Refuse', 'd', function () { return call('deny', { did: x.id }); })));
+        m.appendChild(c);
+      });
+      if (dup.length) { m.appendChild(el('h2', '', 'On hold: one key in two places')); dup.forEach(function (x) { m.appendChild(add(el('div', 'c'), el('b', '', x.name), el('div', 'm', x.mail), devRow(x, [btn('Confirm again', 'p', function () { return call('allow', { did: x.id }); }, 'Ask ' + x.name + ' first: is it the same device? A copy of it gets access again, too.'), btn('Close', 'd', function () { return call('off', { did: x.id }); })]))); }); }
+      if (code.length) { m.appendChild(el('h2', '', 'Got a code, not confirmed yet')); code.forEach(function (x) { m.appendChild(add(el('div', 'c'), el('b', '', x.name), el('div', 'm', x.mail), devRow(x, []))); }); }
+      m.appendChild(el('h2', '', 'Expect a person'));
+      var i = el('input'); i.type = 'email'; i.placeholder = 'name@company.com';
+      add(m, add(el('label', '', 'This address may ask for access even if its domain is not in the list'), i), btn('Add', '', function () { return call('expect', { mail: i.value }); }));
+    },
+    ppl: function (m) {
+      D.people.forEach(function (p) {
+        var dv = D.devices.filter(function (x) { return x.mail === p.mail && ['ok', 'dup', 'off'].indexOf(x.st) >= 0; }), c = el('div', 'c');
+        add(c, add(el('div', 'top'), add(el('div'), el('b', '', p.name || p.mail), el('div', 'm', p.mail)), el('div', p.st === 'ok' ? 'ok' : p.st === 'blocked' ? 'err' : 'm', p.st === 'ok' ? 'has access' : p.st === 'blocked' ? 'closed' : 'expected')));
+        dv.forEach(function (x) { c.appendChild(devRow(x, x.st === 'ok' ? [btn('Close', 'd', function () { return call('off', { did: x.id }); }, 'Close this device of ' + p.name + '? Its data is removed at its next look.')] : [])); });
+        add(c, add(el('div', 'b'), p.st === 'ok' || p.st === 'expect' ? btn('Close the person', 'd', function () { return call('block', { mail: p.mail }); }, 'Close access of ' + (p.name || p.mail) + ' on all devices?') : btn('Open again', '', function () { return call('unblock', { mail: p.mail }); }),
+          (function () { var b = el('button', 'x', 'Log'); b.onclick = function () { PICK = p.mail; TAB = 'log'; draw(); }; return b; })()));
+        m.appendChild(c);
+      });
+      if (!D.people.length) m.appendChild(el('p', 'm', 'Nobody has access yet.'));
+    },
+    log: function (m) {
+      if (PICK) { var b = el('button', 'x', 'Show everybody'); b.onclick = function () { PICK = ''; draw(); }; add(m, el('p', 'm', PICK), b); }
+      D.log.filter(function (x) { return !PICK || x.mail === PICK; }).forEach(function (x) {
+        var t = el('div'); add(t, el('div', /dup|refused|badcode|mailerr/.test(x.ev) ? 'err' : '', (x.mail ? (PICK ? '' : nameOf(x.mail) + ': ') : '') + (EV[x.ev] || x.ev)), x.info ? el('div', 'm', x.info) : null);
+        m.appendChild(add(el('div', 'row'), el('div', 'm', when(x.at)), t));
+      });
+    },
+    set: function (m) {
+      m.appendChild(el('p', 'm', 'Last e-mail sent: ' + when(D.mail.ok)));
+      m.appendChild(add(el('div', 'b'), btn('Send a test e-mail to me', '', function () { return call('mailtest').then(function (r) { if (!r.sent) throw new Error('the e-mail could not be sent'); say('Sent. Look into the mailbox.'); }); })));
+      var dom = el('textarea'); dom.rows = 4; dom.value = D.policy.domains.join('\n'); var days = el('input'); days.type = 'number'; days.min = 1; days.max = 365; days.value = D.policy.lease;
+      var one = el('input'), oneL = el('label'); one.type = 'checkbox'; one.checked = D.policy.one !== false; one.style.cssText = 'width:auto;margin:0 8px 0 0'; add(oneL, one); oneL.appendChild(document.createTextNode('Per person one mobile device (iPhone, iPad, Android) and one computer (Windows, Mac): a new one closes the one before of the same kind')); oneL.style.marginBottom = '12px';
+      add(m, el('h2', '', 'Who may ask'), add(el('label', '', 'Mail domains, one per line'), dom), add(el('label', '', 'Days a device may stay without a look at the server'), days), oneL,
+        btn('Save', 'p', function () { return call('policy', { domains: dom.value.split(/[\s,;]+/), lease: +days.value, one: one.checked }); }));
+      m.appendChild(el('h2', '', 'Data keys on this page'));
+      Object.keys(ED).forEach(function (ed) { m.appendChild(el('p', KEYS[ed] ? 'ok' : 'm', ED[ed] + ': ' + (KEYS[ed] ? 'here' : 'not here'))); });
+      m.appendChild(add(el('div', 'b'), btn('Take the keys from the reader in this browser', 'p', function () {
+        return Promise.all(Object.keys(ED).map(fromReader)).then(function (k) {
+          var n = 0; Object.keys(ED).forEach(function (ed, j) { if (k[j]) { KEYS[ed] = k[j]; n++; } });
+          if (!n) throw new Error('the reader with the access link was not opened in this browser');
+          return put('keys', KEYS);
+        });
+      })));
+      var i = el('textarea'); i.rows = 3; i.autocapitalize = 'off'; i.spellcheck = false;
+      add(m, add(el('label', '', 'Paste the old access link of an edition. It stays in this browser only.'), i), btn('Keep the key', '', function () {
+        var u = /\/(crmge|deckmap)\/?#(.*)$/.exec(i.value.trim()), k = u && new URLSearchParams(u[2]).get('k');
+        if (!k || unb(k).length !== 32) throw new Error('this is not an access link');
+        KEYS[u[1]] = k; i.value = ''; return put('keys', KEYS);
+      }));
+    }
+  };
+  function draw() {
+    var m = $('main'), w = D.devices.filter(function (x) { return x.st === 'wait' || x.st === 'dup'; }).length, n = $('nav');
+    m.textContent = ''; n.textContent = ''; $('who').textContent = D.admin;
+    [['req', 'Requests' + (w ? ' (' + w + ')' : '')], ['ppl', 'People'], ['log', 'Log'], ['set', 'Settings']].forEach(function (t) { var b = el('button', TAB === t[0] ? 'on' : '', t[1]); b.onclick = function () { TAB = t[0]; PICK = ''; say(''); draw(); load().catch(function () {}); }; n.appendChild(b); });
+    /* the codes and the notices go out through the owner's MSC mailbox: a change of its password stops them without a word */
+    if (!D.mail.set || D.mail.bad) {
+      var c = el('div', 'c'); c.style.borderColor = '#b3261e';
+      add(m, add(c, el('b', 'err', D.mail.set ? 'E-mails are not going out since ' + when(D.mail.since) : 'E-mails are not set up yet'),
+        el('div', 'm', D.mail.set ? 'After a change of the MSC password: Power Automate, Connections, Fix. Until then people tap “No e-mail came”: compare the number with them by phone. Devices that already have access work on.' : 'People tap “No e-mail came”: compare the number with them by phone.'),
+        D.mail.set ? add(el('div', 'b'), btn('Send a test e-mail to me', '', function () { return call('mailtest').then(function (r) { if (!r.sent) throw new Error('still not going out'); }); })) : null));
+    }
+    VIEW[TAB](m);
+  }
+  function load() { return call('list', { log: 500 }).then(function (r) { D = r; if (document.activeElement && /INPUT|TEXTAREA/.test(document.activeElement.tagName) && TAB === 'set') return; draw(); }); }
+  function setup() {
+    var m = $('main'), n = el('input'), s = el('input'); m.textContent = ''; s.type = 'password'; s.autocomplete = 'off'; n.value = 'Owner';
+    add(m, el('h2', '', 'Set up this browser as the owner’s'), add(el('label', '', 'Name of this device'), n), add(el('label', '', 'Start secret (works once)'), s), (function () {
+      var b = el('button', 'x p', 'Set up');
+      b.onclick = function () {
+        b.disabled = true;
+        S.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']).then(function (k) {
+          return S.exportKey('raw', k.publicKey).then(function (p) { var d = { sg: k.privateKey, pubs: b64u(p) }; return call('reg', { pubs: d.pubs, name: n.value, boot: s.value.trim() }, d).then(function (r) { d.id = r.id; ME = d; return put('me', d); }); });
+        }).then(load).catch(function (e) { say(e.message, 'warn'); b.disabled = false; });
+      };
+      return b;
+    })());
+  }
+  Promise.all([get('me'), get('keys')]).then(function (a) {
+    ME = a[0]; KEYS = a[1] || {};
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(function () {});
+    return ME ? load() : setup();
+  }).catch(function (e) { say(e.message, 'warn'); });
+  /* a new request shows by itself while the page is open */
+  setInterval(function () { if (ME && D && !document.hidden && TAB === 'req' && !(document.activeElement && /INPUT|TEXTAREA/.test(document.activeElement.tagName))) load().catch(function () {}); }, 20000);
+})();
+</script>
+</body>
+</html>

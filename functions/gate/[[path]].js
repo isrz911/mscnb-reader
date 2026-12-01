@@ -1,0 +1,346 @@
+/* /gate/<edition>/... and /gate/admin/... (Cloudflare Pages Function, 01.12.2026): the gate of the web reader. Instead of one
+   link with the data key for everybody (functions/data), a PERSON gets access on a DEVICE:
+
+     the device makes its own keys (the browser never gives the private halves out) and sends the public halves with a work
+     mail address -> a code goes to that mailbox -> the code proves the mailbox -> the owner allows the device on the page
+     /access/ -> from then on every look for data is signed by the device and checked against the list.
+
+   The data key is still never on Cloudflare: the owner's page wraps it for that one device (ECDH + HKDF + AES-GCM), here only
+   the wrapped copy is kept. Storage: D1 "DB" (people, devices, log, policy), the encrypted data and photos stay in KV "DATA".
+
+     POST /gate/<ed>/start  {mail, name, pubs, pube, ua, lang}     -> {st: code|domain|no|slow|mail|wait, did, n}
+     POST /gate/<ed>/code   {did, code, sig}                        -> {st: wait|code|late}
+     POST /gate/<ed>/again  {did, sig}                              -> {st: code|slow|mail}
+     POST /gate/<ed>/nomail {did, sig}                              -> {st: wait}        (no mail came: the owner decides)
+     POST /gate/<ed>/state  {did, n, log, need, sig}                -> {st: code|wait|ok|off|dup|unknown, n, t, exp, lease, wrap}
+     GET  /gate/<ed>/data[/ph[/<pack>]]   X-Dev, X-Ticket           -> as functions/data
+     POST /gate/admin/<op>  X-Adm, X-Time, X-Sig                    -> reg, list, allow, deny, off, block, unblock, expect, policy, log
+
+   "n" changes at every look: a copy of the whole browser profile on another computer soon presents an old "n" and both are
+   stopped (dup) until the owner allows the device again. One lost answer is no reason (the n before is accepted once). */
+const HDR = { 'Cache-Control': 'no-store, private', 'X-Robots-Tag': 'noindex, nofollow', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff' };
+const TICKET = 15 * 60 * 1000, CODE_LIFE = 15 * 60 * 1000, HOUR = 3600000;
+/* The mail domains that may ask: first from the setting GATE_DOMAINS ("a.com b.com"), then as saved on the owner's page. Per person at
+   most two devices, one mobile (iPhone, iPad, Android) and one computer (Windows, Mac): a new one that is allowed closes the one
+   before of the same kind. */
+const domainsOf = (s) => [...new Set(String(s || '').toLowerCase().split(/[\s,;]+/).map((x) => x.replace(/^@/, '')).filter((x) => /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(x)))].slice(0, 30);
+let DEF = { domains: [], lease: 30, one: true };
+const TE = new TextEncoder();
+
+function headers(extra) {
+  const h = new Headers(HDR);
+  for (const k in extra || {}) if (extra[k] !== undefined && extra[k] !== '') h.set(k, extra[k]);
+  return h;
+}
+const J = (o, s) => new Response(JSON.stringify(o), { status: s || 200, headers: headers({ 'Content-Type': 'application/json' }) });
+const nothing = () => new Response('Not found', { status: 404, headers: headers({ 'Content-Type': 'text/plain' }) });
+const hex = (u) => [...u].map((b) => b.toString(16).padStart(2, '0')).join('');
+async function sha(s) { return hex(new Uint8Array(await crypto.subtle.digest('SHA-256', TE.encode(s)))); }
+const rand = (n) => hex(crypto.getRandomValues(new Uint8Array(n)));
+function same(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
+  let x = 0;
+  for (let i = 0; i < a.length; i++) x |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return x === 0;
+}
+function unb(s) {
+  s = String(s || '').replace(/-/g, '+').replace(/_/g, '/');
+  while (s.length % 4) s += '=';
+  return Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+}
+async function signed(pubs, text, sig) {
+  try {
+    const k = await crypto.subtle.importKey('raw', unb(pubs), { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
+    return await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, k, unb(sig), TE.encode(text));
+  } catch (e) { return false; }
+}
+async function point(s, alg) {                                                 // a real P-256 public key, 65 bytes
+  try {
+    const u = unb(s);
+    if (u.length !== 65 || u[0] !== 4) return false;
+    await crypto.subtle.importKey('raw', u, { name: alg, namedCurve: 'P-256' }, true, alg === 'ECDSA' ? ['verify'] : []);
+    return true;
+  } catch (e) { return false; }
+}
+/* names and texts that other people typed: no control characters, one line, a limit */
+const clean = (s, n) => String(s || '').replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069<>]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
+const mailOf = (s) => { const m = String(s || '').trim().toLowerCase(); return m.length <= 100 && /^[a-z0-9._%+'-]{1,64}@[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(m) ? m : ''; };
+const kindOf = (ua) => (/iPhone|iPad|Android/.test(ua) ? 'm' : 'c');
+/* the short number a person can read out: from the device's own keys, so another device never has it by choice */
+const numOf = (did) => String(parseInt(did.slice(0, 8), 16) % 10000).padStart(4, '0');
+
+let ready = null;
+function schema(db) {
+  if (!ready) ready = db.batch([
+    'CREATE TABLE IF NOT EXISTS people (mail TEXT PRIMARY KEY, name TEXT, st TEXT, since INTEGER, note TEXT)',
+    'CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, ed TEXT, mail TEXT, name TEXT, ua TEXT, kind TEXT, lang TEXT, st TEXT, pubs TEXT, pube TEXT, proof INTEGER DEFAULT 0, eph TEXT, iv TEXT, wrap TEXT, ' +
+      'made INTEGER, allowed INTEGER, seen INTEGER, looks INTEGER DEFAULT 0, n0 TEXT, n1 TEXT, reset INTEGER DEFAULT 0, tk TEXT, tkx INTEGER, code TEXT, codeat INTEGER, tries INTEGER DEFAULT 0, land TEXT)',
+    'CREATE INDEX IF NOT EXISTS devices_mail ON devices (mail)',
+    'CREATE TABLE IF NOT EXISTS log (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER, ed TEXT, did TEXT, mail TEXT, ev TEXT, info TEXT, ip TEXT)',
+    'CREATE INDEX IF NOT EXISTS log_at ON log (at)', 'CREATE INDEX IF NOT EXISTS log_ev ON log (ev, at)',
+    'CREATE TABLE IF NOT EXISTS admins (id TEXT PRIMARY KEY, name TEXT, pubs TEXT, since INTEGER)',
+    'CREATE TABLE IF NOT EXISTS policy (k TEXT PRIMARY KEY, v TEXT)',
+  ].map((s) => db.prepare(s))).catch((e) => { ready = null; throw e; });
+  return ready;
+}
+async function policy(db) {
+  const r = await db.prepare("SELECT v FROM policy WHERE k = 'main'").first();
+  try { return Object.assign({}, DEF, r ? JSON.parse(r.v) : {}); } catch (e) { return Object.assign({}, DEF); }
+}
+const log = (c, ev, o) => c.db.prepare('INSERT INTO log (at, ed, did, mail, ev, info, ip) VALUES (?, ?, ?, ?, ?, ?, ?)')
+  .bind((o && o.at) || c.now, (o && o.ed) || c.ed || '', (o && o.did) || '', (o && o.mail) || '', ev, clean((o && o.info) || '', 200), c.ip);
+
+/* Sent means: the flow says so itself (200 {"sent": true} from its Response step, after Outlook took the mail). A bare 202
+   ("accepted") is what a flow answers also when its Outlook connection is dead, for instance after a change of the MSC password. */
+async function send(c, msg) {
+  let ok = false;
+  try {
+    if (c.env.MAIL) ok = !!(await c.env.MAIL(msg));                            // tests
+    else if (c.env.MAIL_URL) {
+      const r = await fetch(c.env.MAIL_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(msg), signal: AbortSignal.timeout(25000) });
+      ok = r.status === 200 && (await r.json()).sent === true;
+    }
+  } catch (e) { ok = false; }
+  await log(c, ok ? 'mailok' : 'mailerr', { mail: msg.kind === 'admin' ? '' : msg.to, info: msg.kind }).run();
+  return ok;
+}
+const TITLE = { crmge: 'CRM MSC GE', deckmap: 'MSC Deck Map' };
+function codeMail(ed, lang, code, to) {
+  const t = TITLE[ed] || 'MSC', it = lang === 'it';
+  return { kind: 'code', to, subject: it ? `${t}: codice ${code}` : `${t}: code ${code}`,
+    text: it ? `Il suo codice per ${t} è ${code}.\nVale 15 minuti, per un solo dispositivo. Non lo comunichi ad altri: chi lo usa riceve i dati a suo nome.\nSe non l’ha richiesto, ignori questo messaggio.`
+      : `Your code for ${t} is ${code}.\nIt is valid for 15 minutes and for one device. Do not give it to anyone: whoever uses it gets the data in your name.\nIf you did not ask for it, ignore this message.` };
+}
+async function newCode(c, d) {
+  const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1000000).padStart(6, '0');
+  await c.db.batch([c.db.prepare("UPDATE devices SET st = 'code', code = ?, codeat = ?, tries = 0 WHERE id = ?").bind(await sha(d.id + '|' + code), c.now, d.id),
+    log(c, 'code', { did: d.id, mail: d.mail })]);
+  return send(c, codeMail(c.ed, d.lang, code, d.mail));
+}
+/* not more than 5 codes an hour to one address, 15 from one network, 200 a day in all */
+async function slow(c, mail) {
+  const q = (w, v, ms) => c.db.prepare(`SELECT COUNT(*) AS n FROM log WHERE ev IN ('code', 'refused') AND at > ?${w}`).bind(...[c.now - ms].concat(v)).first();
+  const [a, b, d] = await Promise.all([q(' AND mail = ?', [mail], HOUR), q(' AND ip = ?', [c.ip], HOUR), q('', [], 24 * HOUR)]);
+  return a.n >= 5 || b.n >= 15 || d.n >= 200;
+}
+async function waiting(c, d, proof) {
+  await c.db.batch([c.db.prepare("UPDATE devices SET st = 'wait', proof = ?, code = NULL WHERE id = ?").bind(proof, d.id), log(c, proof ? 'proved' : 'nomail', { did: d.id, mail: d.mail, info: d.name })]);
+  if (c.env.ADMIN_MAIL) await send(c, { kind: 'admin', to: c.env.ADMIN_MAIL, subject: `${TITLE[c.ed]}: access request, ${d.name}`,
+    text: `${d.name} <${d.mail}>\n${d.ua}\nNumber ${numOf(d.id)}\nMailbox ${proof ? 'proved by the code' : 'NOT proved (no mail came): call and compare the number'}\n\nAllow or refuse: ${c.origin}/access/` });
+}
+
+async function start(c, b) {
+  const mail = mailOf(b.mail), name = clean(b.name, 60);
+  if (!mail || name.length < 2 || !(await point(b.pubs, 'ECDSA')) || !(await point(b.pube, 'ECDH'))) return J({ st: 'bad' }, 400);
+  const id = (await sha(b.pubs + '|' + b.pube)).slice(0, 24), pol = await policy(c.db);
+  const [old, who] = await Promise.all([c.db.prepare('SELECT * FROM devices WHERE id = ?').bind(id).first(), c.db.prepare('SELECT * FROM people WHERE mail = ?').bind(mail).first()]);
+  if (old && old.st !== 'code') return J({ st: old.st === 'ok' ? 'wait' : old.st, did: id, n: old.n1, num: numOf(id) });
+  if (await slow(c, mail)) return J({ st: 'slow' });
+  if (who && who.st === 'blocked') { await log(c, 'refused', { mail, info: 'blocked person, ' + name }).run(); return J({ st: 'no' }); }
+  if (!(who && (who.st === 'ok' || who.st === 'expect')) && pol.domains.indexOf(mail.split('@')[1]) < 0) {
+    await log(c, 'refused', { mail, info: 'domain, ' + name }).run(); return J({ st: 'domain' });
+  }
+  const d = { id, mail, name, lang: b.lang === 'it' ? 'it' : 'en', ua: clean(b.ua, 120), n1: rand(12) };
+  await c.db.prepare('INSERT INTO devices (id, ed, mail, name, ua, kind, lang, st, pubs, pube, made, n1, land) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ' +
+    'ON CONFLICT (id) DO UPDATE SET mail = excluded.mail, name = excluded.name, lang = excluded.lang, n1 = excluded.n1')
+    .bind(id, c.ed, mail, name, d.ua, kindOf(d.ua), d.lang, 'code', b.pubs, b.pube, c.now, d.n1, c.land).run();
+  return J({ st: (await newCode(c, d)) ? 'code' : 'mail', did: id, n: d.n1, num: numOf(id) });
+}
+
+async function state(c, b, d) {
+  const back = (st, x) => J(Object.assign({ st, num: numOf(d.id), now: c.now }, x));
+  if (d.st === 'code' || d.st === 'wait') return back(d.st, { n: d.n1, mail: d.mail });
+  if (d.st === 'no' || d.st === 'off') return back('off');
+  if (d.st === 'dup') return back('dup');
+  const who = await c.db.prepare('SELECT st FROM people WHERE mail = ?').bind(d.mail).first();
+  if (d.st !== 'ok' || !who || who.st !== 'ok') return back('off');
+  const isNew = b.n === d.n1, isPrev = !!d.n0 && b.n === d.n0;
+  if (!isNew && !isPrev && !d.reset) {
+    await c.db.batch([c.db.prepare("UPDATE devices SET st = 'dup', tk = NULL WHERE id = ?").bind(d.id), log(c, 'dup', { did: d.id, mail: d.mail, info: c.land })]);
+    if (c.env.ADMIN_MAIL) await send(c, { kind: 'admin', to: c.env.ADMIN_MAIL, subject: `${TITLE[c.ed]}: one device key in two places, ${d.name}`, text: `${d.name} <${d.mail}>, number ${numOf(d.id)}. Both are stopped. ${c.origin}/access/` });
+    return back('dup');
+  }
+  const pol = await policy(c.db), n = rand(12), t = rand(24);
+  const r = await c.db.prepare('UPDATE devices SET n0 = ?, n1 = ?, tk = ?, tkx = ?, seen = ?, looks = looks + 1, reset = 0, land = ? WHERE id = ? AND n1 = ?' + (isNew || d.reset ? '' : ' AND n0 = ?'))
+    .bind(...[b.n, n, t, c.now + TICKET, c.now, c.land, d.id, d.n1].concat(isNew || d.reset ? [] : [b.n])).run();
+  if (!r.meta || !r.meta.changes) return back('again');                         // another look of the same device came in between
+  let ev = [];
+  try { ev = JSON.parse(b.log || '[]'); } catch (e) { ev = []; }
+  ev = (Array.isArray(ev) ? ev : []).slice(0, 140).filter((x) => x && ['open', 'photo', 'close'].indexOf(x.ev) >= 0);
+  /* what happened without network carries the device's clock: never in the future, not older than the lease */
+  const rows = ev.map((x) => [Math.max(c.now - 40 * 24 * HOUR, Math.min(c.now, +x.t || c.now)), c.ed, d.id, d.mail, x.on ? x.ev : x.ev + '-off', clean(x.i, 60), c.ip]);
+  const ins = [];                                                              // D1: 100 values a statement, 50 statements a request
+  for (let i = 0; i < rows.length; i += 14) {
+    const part = rows.slice(i, i + 14);
+    ins.push(c.db.prepare('INSERT INTO log (at, ed, did, mail, ev, info, ip) VALUES ' + part.map(() => '(?, ?, ?, ?, ?, ?, ?)').join(', ')).bind(...part.flat()));
+  }
+  if (ins.length) await c.db.batch(ins);
+  return back('ok', { n, t, exp: TICKET, lease: pol.lease, took: ev.length, wrap: b.need ? { eph: d.eph, iv: d.iv, wrap: d.wrap } : undefined });
+}
+
+/* the encrypted data and the photos: the same bytes as functions/data, for a device with a fresh ticket */
+async function data(c, rest) {
+  const { request, env } = c;
+  if (request.method !== 'GET' && request.method !== 'HEAD') return new Response('Method not allowed', { status: 405, headers: headers({ Allow: 'GET, HEAD' }) });
+  const did = request.headers.get('X-Dev') || '', tk = request.headers.get('X-Ticket') || '';
+  if (!/^[0-9a-f]{24}$/.test(did) || tk.length !== 48) return nothing();
+  const d = await c.db.prepare('SELECT id, ed, mail, st, tk, tkx FROM devices WHERE id = ?').bind(did).first();
+  if (!d || d.ed !== c.ed || d.st !== 'ok' || !same(d.tk, tk) || d.tkx < c.now) return J({ st: 'ticket' }, 401);
+  const inm = (request.headers.get('If-None-Match') || '').replace(/^W\//, '');
+  if (!rest.length) {
+    const meta = await env.DATA.get(c.ed + ':meta', { type: 'json' });
+    if (!meta || !meta.etag) return nothing();
+    const etag = '"' + meta.etag + '"';
+    const h = headers({ ETag: etag, 'X-Batch': meta.batch || '', 'X-LM': meta.lm || '', 'X-Size': String(meta.size || 0), 'Last-Modified': meta.at ? new Date(meta.at).toUTCString() : '' });
+    if (inm && inm === etag) return new Response(null, { status: 304, headers: h });
+    if (request.method === 'HEAD') return new Response(null, { status: 200, headers: h });
+    const body = await env.DATA.get(c.ed + ':' + meta.etag, { type: 'stream' });
+    if (!body) return nothing();
+    await log(c, 'data', { did, mail: d.mail, info: meta.lm }).run();
+    h.set('Content-Type', 'application/octet-stream');
+    if (meta.size) h.set('Content-Length', String(meta.size));
+    return new Response(body, { status: 200, headers: h });
+  }
+  if (rest[0] !== 'ph' || rest.length > 2) return nothing();
+  const idx = await env.DATA.get(c.ed + ':phidx', { type: 'json' });
+  if (!idx || !idx.packs) return nothing();
+  if (rest.length === 1) {
+    const list = {};
+    for (const n in idx.packs) list[n] = { etag: idx.packs[n].etag, size: idx.packs[n].size };
+    const body = JSON.stringify({ packs: list, at: idx.at || 0 }), etag = '"' + (await sha(body)).slice(0, 20) + '"', h = headers({ 'Content-Type': 'application/json', ETag: etag });
+    if (inm && inm === etag) return new Response(null, { status: 304, headers: h });
+    return new Response(request.method === 'HEAD' ? null : body, { status: 200, headers: h });
+  }
+  const p = /^[0-9]{4}_[0-9]{2,3}\.pak$/.test(rest[1]) && Object.prototype.hasOwnProperty.call(idx.packs, rest[1]) ? idx.packs[rest[1]] : null;
+  if (!p) return nothing();
+  const etag = '"' + p.etag + '"', h = headers({ ETag: etag, 'Content-Type': 'application/octet-stream', 'X-Size': String(p.size) });
+  if (inm && inm === etag) return new Response(null, { status: 304, headers: h });
+  h.set('Content-Length', String(p.size));
+  if (request.method === 'HEAD') return new Response(null, { status: 200, headers: h });
+  const key = (i) => c.ed + ':ph:' + rest[1] + ':' + p.etag + ':' + i, n = p.parts || 1;
+  const first = await env.DATA.get(key(0), { type: 'stream' });
+  if (!first) return nothing();
+  if (n === 1) return new Response(first, { status: 200, headers: h });
+  const { readable, writable } = new TransformStream();
+  c.waitUntil((async () => {
+    try {
+      await first.pipeTo(writable, { preventClose: true });
+      for (let i = 1; i < n; i++) {
+        const s = await env.DATA.get(key(i), { type: 'stream' });
+        if (!s) throw new Error('part missing');
+        await s.pipeTo(writable, { preventClose: true });
+      }
+      await writable.close();
+    } catch (e) { await writable.abort(e); }
+  })());
+  return new Response(readable, { status: 200, headers: h });
+}
+
+/* ---------------------------------------------------------------- the owner's page */
+async function admin(c, op, raw) {
+  let b;
+  try { b = JSON.parse(raw || '{}'); } catch (e) { return J({ st: 'bad' }, 400); }
+  const time = +(c.request.headers.get('X-Time') || 0), sig = c.request.headers.get('X-Sig') || '', aid = c.request.headers.get('X-Adm') || '';
+  const text = 'admin|' + op + '|' + time + '|' + (await sha(raw || '{}'));
+  if (Math.abs(c.now - time) > 5 * 60000) return J({ st: 'time' }, 403);
+  if (op === 'reg') {                                                          // once per start secret: the owner's own browser
+    const used = await c.db.prepare("SELECT v FROM policy WHERE k = 'boot'").first();
+    const boot = c.env.ADMIN_BOOT || '';
+    if (!(await point(b.pubs, 'ECDSA')) || !(await signed(b.pubs, text, sig))) return J({ st: 'bad' }, 403);
+    if (boot.length !== 64 || (used && used.v === boot) || !same(await sha(String(b.boot || '')), boot)) { await log(c, 'admin-refused', { info: 'start secret' }).run(); return J({ st: 'no' }, 403); }
+    const id = (await sha(b.pubs)).slice(0, 24);
+    await c.db.batch([c.db.prepare('INSERT OR REPLACE INTO admins (id, name, pubs, since) VALUES (?, ?, ?, ?)').bind(id, clean(b.name, 40), b.pubs, c.now),
+      c.db.prepare("INSERT OR REPLACE INTO policy (k, v) VALUES ('boot', ?)").bind(boot), log(c, 'admin-new', { info: clean(b.name, 40) })]);
+    return J({ st: 'ok', id });
+  }
+  const a = await c.db.prepare('SELECT * FROM admins WHERE id = ?').bind(aid).first();
+  if (!a || !(await signed(a.pubs, text, sig))) return J({ st: 'no' }, 403);
+  const dev = async (id) => c.db.prepare('SELECT * FROM devices WHERE id = ?').bind(String(id || '')).first();
+  const done = async (list) => { await c.db.batch(list); return J({ st: 'ok' }); };
+  if (op === 'list') {
+    const [p, d, l, pol, mo, me] = await Promise.all([c.db.prepare('SELECT * FROM people ORDER BY name').all(),
+      c.db.prepare('SELECT id, ed, mail, name, ua, kind, st, proof, pube, made, allowed, seen, looks, land FROM devices ORDER BY made DESC LIMIT 500').all(),
+      c.db.prepare("SELECT * FROM log WHERE ev <> 'mailok' ORDER BY id DESC LIMIT ?").bind(Math.min(1000, +b.log || 200)).all(), policy(c.db),
+      c.db.prepare("SELECT MAX(at) AS t FROM log WHERE ev = 'mailok'").first(), c.db.prepare("SELECT MAX(at) AS t, MIN(at) AS f FROM log WHERE ev = 'mailerr' AND at > COALESCE((SELECT MAX(at) FROM log WHERE ev = 'mailok'), 0)").first()]);
+    return J({ st: 'ok', now: c.now, people: p.results, devices: d.results.map((x) => Object.assign(x, { num: numOf(x.id) })), log: l.results.map((x) => { delete x.ip; return x; }), policy: pol, admin: a.name, mail: { set: !!(c.env.MAIL || c.env.MAIL_URL), ok: mo.t || 0, bad: me.t || 0, since: me.f || 0 } });
+  }
+  if (op === 'allow') {
+    const d = await dev(b.did);
+    if (!d || ['wait', 'code', 'dup', 'no', 'off'].indexOf(d.st) < 0) return J({ st: 'bad' }, 400);
+    const again = d.st === 'dup' && d.wrap;
+    if (!again && !(b.eph && b.iv && b.wrap && String(b.wrap).length < 400 && (await point(b.eph, 'ECDH')))) return J({ st: 'bad' }, 400);
+    const list = [c.db.prepare("INSERT INTO people (mail, name, st, since, note) VALUES (?, ?, 'ok', ?, '') ON CONFLICT (mail) DO UPDATE SET st = 'ok', name = CASE WHEN people.name = '' THEN excluded.name ELSE people.name END").bind(d.mail, d.name, c.now),
+      log(c, again ? 'allow-again' : 'allow', { ed: d.ed, did: d.id, mail: d.mail, info: d.name + ' / ' + numOf(d.id) })];
+    const pol = await policy(c.db);
+    if (pol.one) {
+      const other = await c.db.prepare("SELECT id, ua FROM devices WHERE mail = ? AND ed = ? AND kind = ? AND id <> ? AND st IN ('ok', 'dup')").bind(d.mail, d.ed, d.kind, d.id).all();
+      for (const o of other.results.slice(0, 10)) list.push(c.db.prepare("UPDATE devices SET st = 'off', tk = NULL, wrap = NULL WHERE id = ?").bind(o.id), log(c, 'off', { ed: d.ed, did: o.id, mail: d.mail, info: 'a new device was allowed, before: ' + o.ua }));
+    }
+    list.push(again ? c.db.prepare("UPDATE devices SET st = 'ok', reset = 1 WHERE id = ?").bind(d.id)
+      : c.db.prepare("UPDATE devices SET st = 'ok', reset = 1, code = NULL, allowed = ?, eph = ?, iv = ?, wrap = ? WHERE id = ?").bind(c.now, b.eph, b.iv, b.wrap, d.id));
+    return done(list);
+  }
+  if (op === 'deny' || op === 'off') {
+    const d = await dev(b.did);
+    if (!d) return J({ st: 'bad' }, 400);
+    return done([c.db.prepare("UPDATE devices SET st = ?, tk = NULL, wrap = NULL WHERE id = ?").bind(op === 'deny' ? 'no' : 'off', d.id), log(c, op, { ed: d.ed, did: d.id, mail: d.mail, info: d.name })]);
+  }
+  if (op === 'block' || op === 'unblock' || op === 'expect') {
+    const m = mailOf(b.mail);
+    if (!m) return J({ st: 'bad' }, 400);
+    const st = op === 'block' ? 'blocked' : op === 'unblock' ? 'ok' : 'expect';
+    const list = [c.db.prepare('INSERT INTO people (mail, name, st, since, note) VALUES (?, ?, ?, ?, ?) ON CONFLICT (mail) DO UPDATE SET st = ' + (op === 'expect' ? "CASE WHEN people.st = 'ok' THEN 'ok' ELSE excluded.st END" : 'excluded.st'))
+      .bind(m, clean(b.name, 60), st, c.now, ''), log(c, op, { mail: m, info: clean(b.name, 60) })];
+    if (op === 'block') list.push(c.db.prepare("UPDATE devices SET st = 'off', tk = NULL, wrap = NULL WHERE mail = ? AND st <> 'no'").bind(m));
+    return done(list);
+  }
+  if (op === 'mailtest') return J({ st: 'ok', sent: c.env.ADMIN_MAIL ? await send(c, { kind: 'admin', to: c.env.ADMIN_MAIL, subject: 'Access: test of the e-mails', text: 'The e-mails of the access page work.\n' + c.origin + '/access/' }) : false });
+  if (op === 'policy') {
+    const p = { domains: domainsOf((Array.isArray(b.domains) ? b.domains : []).join(' ')), lease: Math.max(1, Math.min(365, Math.round(+b.lease || 30))), one: b.one !== false };
+    return done([c.db.prepare("INSERT OR REPLACE INTO policy (k, v) VALUES ('main', ?)").bind(JSON.stringify(p)), log(c, 'policy', { info: p.domains.join(' ') + ', ' + p.lease + ' d, ' + (p.one ? 'one mobile and one computer' : 'several devices') })]);
+  }
+  if (op === 'log') {
+    const r = await c.db.prepare('SELECT * FROM log WHERE (? = \'\' OR mail = ?) AND id < ? ORDER BY id DESC LIMIT 500').bind(b.mail || '', b.mail || '', +b.before || 1e15).all();
+    return J({ st: 'ok', log: r.results.map((x) => { delete x.ip; return x; }) });
+  }
+  return nothing();
+}
+
+export async function onRequest(context) {
+  const { request, env, params } = context, path = [].concat(params.path || []).map(String);
+  if (!env.DB || !env.DATA || path.length < 2) return nothing();
+  const u = new URL(request.url);
+  const c = { request, env, db: env.DB, ed: path[0], now: Date.now(), origin: u.origin, land: clean((request.cf && request.cf.country) || request.headers.get('CF-IPCountry') || '', 4), waitUntil: (p) => context.waitUntil(p) };
+  /* the network address itself is not kept: only its keyed fingerprint of this day, for the limits */
+  c.ip = (await sha((env.ADMIN_BOOT || 'x') + '|' + Math.floor(c.now / (24 * HOUR)) + '|' + (request.headers.get('CF-Connecting-IP') || ''))).slice(0, 16);
+  DEF = { domains: domainsOf(env.GATE_DOMAINS), lease: 30, one: true };
+  await schema(env.DB);
+  if (c.ed !== 'admin' && !TITLE[c.ed]) return nothing();
+  if (c.ed !== 'admin' && path[1] === 'data') return data(c, path.slice(2));
+  if (request.method !== 'POST' || path.length !== 2) return nothing();
+  const org = request.headers.get('Origin');
+  if (org && org !== u.origin) return nothing();
+  if (+(request.headers.get('Content-Length') || 0) > 65536) return J({ st: 'bad' }, 413);
+  const raw = await request.text();
+  if (raw.length > 65536) return J({ st: 'bad' }, 413);
+  if (c.ed === 'admin') { c.ed = ''; return admin(c, path[1], raw); }
+  let b;
+  try { b = JSON.parse(raw); } catch (e) { return J({ st: 'bad' }, 400); }
+  if (!b || typeof b !== 'object') return J({ st: 'bad' }, 400);
+  if (path[1] === 'start') return start(c, b);
+  if (['code', 'again', 'nomail', 'state'].indexOf(path[1]) < 0) return nothing();
+  if (!/^[0-9a-f]{24}$/.test(b.did || '')) return J({ st: 'bad' }, 400);
+  const d = await env.DB.prepare('SELECT * FROM devices WHERE id = ?').bind(b.did).first();
+  if (!d || d.ed !== c.ed) return J({ st: 'unknown' });
+  const what = path[1] === 'state' ? 'state|' + d.id + '|' + b.n + '|' + (await sha(String(b.log || ''))) : path[1] + '|' + d.id + '|' + (b.code || '');
+  if (!(await signed(d.pubs, what, b.sig))) return J({ st: 'bad' }, 403);
+  if (path[1] === 'state') return state(c, b, d);
+  if (d.st !== 'code') return J({ st: d.st === 'wait' ? 'wait' : d.st === 'ok' ? 'wait' : 'off' });
+  if (path[1] === 'nomail') { await waiting(c, d, 0); return J({ st: 'wait' }); }
+  if (path[1] === 'again') return J({ st: (await slow(c, d.mail)) ? 'slow' : (await newCode(c, d)) ? 'code' : 'mail' });
+  if (c.now - (d.codeat || 0) > CODE_LIFE || d.tries >= 5) return J({ st: 'late' });
+  await env.DB.prepare('UPDATE devices SET tries = tries + 1 WHERE id = ?').bind(d.id).run();
+  if (!same(await sha(d.id + '|' + String(b.code || '')), d.code)) { await log(c, 'badcode', { did: d.id, mail: d.mail }).run(); return J({ st: 'code', left: 4 - d.tries }); }
+  await waiting(c, d, 1);
+  return J({ st: 'wait' });
+}
