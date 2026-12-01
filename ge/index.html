@@ -104,6 +104,8 @@
     <form id="g-form" class="hide" autocomplete="on">
       <label><span id="g-l-mail"></span><input id="g-mail" type="email" name="email" autocomplete="email" autocapitalize="off" spellcheck="false" maxlength="100" required></label>
       <label><span id="g-l-name"></span><input id="g-name" type="text" name="name" autocomplete="name" maxlength="60" required></label>
+      <label><span id="g-l-job"></span><input id="g-job" type="text" name="organization-title" autocomplete="organization-title" maxlength="60" required></label>
+      <label><span id="g-l-phone"></span><input id="g-phone" type="tel" name="tel" autocomplete="tel" maxlength="30" pattern="[0-9+ \(\).\/\-]{6,30}" required></label>
       <button class="btn main" id="g-send"></button>
     </form>
     <form id="g-code-f" class="hide">
@@ -188,14 +190,14 @@
     upToDate: 'Per ora non ci sono dati più recenti di questi.', newer: 'Nuovi dati salvati: ',
     getNow: 'Scarica i dati ora', getNowMb: 'Scarica i dati ora ({mb} MB)', pendMb: 'Scarica i nuovi dati ({mb} MB)',
     mobile: 'Rete mobile: i dati si scaricano solo quando tocchi il pulsante. Con il Wi‑Fi arrivano da soli.',
-    gH: 'Accesso', gT: 'Inserisci la tua e-mail di lavoro e il tuo nome. Nella schermata dopo vedi un numero: comunicalo a chi ti ha dato questo link. Una volta sola per questo dispositivo.', gMail: 'E-mail di lavoro', gName: 'Nome e cognome', gSend: 'Invia la richiesta',
+    gH: 'Accesso', gT: 'Inserisci i tuoi dati di lavoro. Nella schermata dopo vedi un numero: comunicalo a chi ti ha dato questo link. Una volta sola per questo dispositivo.', gMail: 'E-mail di lavoro', gName: 'Nome e cognome', gJob: 'Ruolo', gPhone: 'Telefono', gSend: 'Invia la richiesta',
     gCodeT: 'Abbiamo mandato un codice di 6 cifre a {m}. Vale 15 minuti.', gOk: 'Conferma', gAgain: 'Invia di nuovo', gNoMail: 'L’e-mail non arriva', gOther: 'Altra e-mail',
     gWaitH: 'In attesa di conferma', gWaitT: 'La richiesta è stata inviata. Comunica questo numero, a voce o per telefono, a chi ti ha dato il link:', gWaitF: 'Appena l’accesso è concesso, i dati si aprono da soli. Puoi chiudere questa pagina e tornare più tardi.',
     gOffH: 'Accesso chiuso', gOffT: 'L’accesso di questo dispositivo è stato chiuso e i dati sono stati rimossi.', gAsk: 'Chiedi di nuovo l’accesso',
     gDupH: 'Accesso sospeso', gDupT: 'La chiave di questo dispositivo è stata usata in due posti. I dati tornano quando il responsabile conferma di nuovo questo dispositivo. Numero:', gCheck: 'Controlla ora',
     gLeaseH: 'Collegati una volta', gLeaseT: 'Questo dispositivo non si collega da molto tempo. Collegalo a Internet: i dati si aprono subito dopo il controllo.',
     gMailH: 'E-mail non inviata', gMailT: 'Ora non possiamo mandare il codice a {m}. Invia la richiesta senza codice: il responsabile la conferma con te per telefono.', gMailB: 'Invia la richiesta senza codice',
-    gFoot: 'Nome, e-mail, dispositivo e orari di apertura vengono registrati per il responsabile dei dati.',
+    gFoot: 'Nome, e-mail, ruolo, telefono, dispositivo e orari di apertura vengono registrati per il responsabile dei dati.',
     gE: { domain: 'Questo indirizzo non è ammesso. Usa l’e-mail di lavoro.', slow: 'Troppi codici richiesti. Riprova tra un’ora.', no: 'L’accesso per questo indirizzo è chiuso.', bad: 'Controlla l’indirizzo e il nome.',
       mail: 'Non è stato possibile mandare l’e-mail. Riprova, oppure tocca “L’e-mail non arriva”.', code: 'Codice errato. Tentativi rimasti: {n}.', late: 'Il codice non vale più. Chiedine uno nuovo.', net: 'Nessun collegamento. Riprova.', unknown: 'Questa richiesta non c’è più. Chiedi di nuovo l’accesso.', sent: 'Nuovo codice inviato.' }
   } : {
@@ -224,14 +226,14 @@
     upToDate: 'There is no newer data than this yet.', newer: 'New data stored: ',
     getNow: 'Download the data now', getNowMb: 'Download the data now ({mb} MB)', pendMb: 'Download the new data ({mb} MB)',
     mobile: 'Mobile network: data is downloaded only when you tap the button. On Wi‑Fi it comes by itself.',
-    gH: 'Access', gT: 'Enter your work e-mail and your name. The next screen shows a number: tell it to the person who gave you this link. Once for this device.', gMail: 'Work e-mail', gName: 'Name and surname', gSend: 'Send the request',
+    gH: 'Access', gT: 'Enter your work details. The next screen shows a number: tell it to the person who gave you this link. Once for this device.', gMail: 'Work e-mail', gName: 'Name and surname', gJob: 'Position', gPhone: 'Phone', gSend: 'Send the request',
     gCodeT: 'We sent a 6-digit code to {m}. It is valid for 15 minutes.', gOk: 'Confirm', gAgain: 'Send again', gNoMail: 'No e-mail came', gOther: 'Other e-mail',
     gWaitH: 'Waiting for approval', gWaitT: 'Your request was sent. Tell this number, in person or by phone, to the person who gave you the link:', gWaitF: 'The data opens by itself once access is given. You can close this page and come back later.',
     gOffH: 'Access closed', gOffT: 'Access for this device was closed and the data was removed.', gAsk: 'Ask for access again',
     gDupH: 'Access on hold', gDupT: 'The key of this device was used in two places. The data comes back when the owner confirms this device again. Number:', gCheck: 'Check now',
     gLeaseH: 'Connect once', gLeaseT: 'This device has not been online for a long time. Connect it to the Internet: the data opens right after the check.',
     gMailH: 'No e-mail sent', gMailT: 'We cannot send the code to {m} right now. Send the request without a code: the owner confirms it with you by phone.', gMailB: 'Send the request without a code',
-    gFoot: 'Your name, e-mail, device and the times you open the data are recorded for the owner of the data.',
+    gFoot: 'Your name, e-mail, position, phone, device and the times you open the data are recorded for the owner of the data.',
     gE: { domain: 'This address is not allowed. Use your work e-mail.', slow: 'Too many codes were asked for. Try again in an hour.', no: 'Access for this address is closed.', bad: 'Check the address and the name.',
       mail: 'The e-mail could not be sent. Try again, or tap “No e-mail came”.', code: 'Wrong code. Tries left: {n}.', late: 'This code is no longer valid. Ask for a new one.', net: 'No connection. Try again.', unknown: 'This request is gone. Ask for access again.', sent: 'New code sent.' }
   };
@@ -315,7 +317,7 @@
 
   function instUI() {
     show('b-inst', !!bip); show('b-how', IOS && !bip);
-    $('t-inst').textContent = fill(bip ? T.instAnd : IOS ? T.instIos : T.inst, { s: SHORT });
+    $('t-inst').textContent = fill(bip ? T.instAnd : IOS ? T.instIos : '/gate/crmge' ? T.inst.replace(/ → (disattiva|turn off) “[^”]+”/, '') : T.inst, { s: SHORT });   // behind the gate the icon is a web app
     $('c-install').classList.toggle('attn', !!bip);
   }
 
@@ -466,7 +468,7 @@
   function gBusy(on) { ['g-send', 'g-ok', 'g-act', 'g-again', 'g-nomail', 'g-other'].forEach(function (x) { $(x).disabled = on; }); }
   function gDo(p, fn) { gBusy(true); gErr(''); p.then(fn).catch(function () { gErr('net'); }).then(function () { gBusy(false); }); }
   if (GATE) {
-    [['g-l-mail', T.gMail], ['g-l-name', T.gName], ['g-send', T.gSend], ['g-ok', T.gOk], ['g-again', T.gAgain], ['g-nomail', T.gNoMail], ['g-other', T.gOther]].forEach(function (x) { $(x[0]).textContent = x[1]; });
+    [['g-l-mail', T.gMail], ['g-l-name', T.gName], ['g-l-job', T.gJob], ['g-l-phone', T.gPhone], ['g-send', T.gSend], ['g-ok', T.gOk], ['g-again', T.gAgain], ['g-nomail', T.gNoMail], ['g-other', T.gOther]].forEach(function (x) { $(x[0]).textContent = x[1]; });
     var gUa = function () {
       var os = /iPhone/.test(UA) ? 'iPhone' : IOS ? 'iPad' : /Android/.test(UA) ? 'Android' : /Windows/.test(UA) ? 'Windows' : /Macintosh/.test(UA) ? 'Mac' : 'Other';
       var br = /Edg/.test(UA) ? 'Edge' : /SamsungBrowser/.test(UA) ? 'Samsung Internet' : /Firefox|FxiOS/.test(UA) ? 'Firefox' : /Chrome|CriOS/.test(UA) ? 'Chrome' : /Safari/.test(UA) ? 'Safari' : 'Browser';
@@ -475,7 +477,7 @@
     $('g-form').onsubmit = function (e) {
       e.preventDefault();
       var mail = $('g-mail').value.trim().toLowerCase();
-      gDo(MSCR.gateStart(GATE, mail, $('g-name').value.trim(), IT ? 'it' : 'en', gUa()), function (r) {
+      gDo(MSCR.gateStart(GATE, mail, $('g-name').value.trim(), IT ? 'it' : 'en', gUa(), { phone: $('g-phone').value.trim(), job: $('g-job').value.trim() }), function (r) {
         MSCR.del('gone');
         if (r.st === 'code' || r.st === 'mail') { $('g-code').value = ''; gView(r.st, { mail: mail }); return; }
         if (r.st === 'wait') return gLook();

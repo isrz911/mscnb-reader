@@ -268,10 +268,10 @@
   function gatePut(x) {
     return get('gate').then(function (g) { g = g || {}; for (var k in x) g[k] = x[k]; return put('gate', g).then(function () { return g; }); });
   }
-  function gateStart(gate, mail, name, lang, ua) {
+  function gateStart(gate, mail, name, lang, ua, more) {
     return locked(function () {
       return gateDev().then(function (d) {
-        return post(gate + '/start', { mail: mail, name: name, pubs: d.pubs, pube: d.pube, lang: lang, ua: ua });
+        return post(gate + '/start', { mail: mail, name: name, phone: more && more.phone || '', job: more && more.job || '', pubs: d.pubs, pube: d.pube, lang: lang, ua: ua });
       }).then(function (r) { return r.did ? gatePut({ st: r.st, n: r.n, num: r.num, mail: mail, name: name }).then(function () { return r; }) : r; });
     });
   }
@@ -348,7 +348,7 @@
   var GATEKEYS = ['cur', 'cfg', 'cfgp', 'phdeep', 'last', 'seen', 'phlist', 'phpacks', 'dev', 'gate', 'glog', 'maxt'];
   function gateWipe(why) {
     return Promise.all(GATEKEYS.map(del)).then(function () {
-      return self.caches ? caches.delete(PHC) : null;
+      return self.caches ? Promise.all([caches.delete(PHC), caches.delete(PARTC)]) : null;
     }).then(function () { return put('gone', { at: Date.now(), why: why }); }).then(function () { if (BC) BC.postMessage({ t: 'gone', why: why }); });
   }
 
@@ -535,23 +535,92 @@
   /* r33: a pack is taken once, whoever asks for it: the photos of one defect ask for the same pack at the same moment (seven
      times 26 MB were too much for an iPhone), and the background may be at it already */
   var packRun = {}, onlyRun = {};
+  /* r37: a pack comes in pieces and goes on where the connection broke off, also at another opening of the page: every 2 MB are
+     put aside (cache PARTC, still encrypted). The size must be the one of the list, to the byte: a connection that broke off looks
+     like an ordinary end. As long as something comes it goes on; three times in a row nothing = later. */
+  var PARTC = 'msc-reader-part:' + SCOPE, SEG = 2 * 1024 * 1024;
+  function partKey(n, etag, i) { return new Request(SCOPE + 'part/' + n + '/' + String(etag).replace(/[^\w]/g, '') + '/' + i); }
+  function partDrop(n, keep) {
+    return caches.open(PARTC).then(function (c) {
+      return c.keys().then(function (ks) {
+        return Promise.all(ks.filter(function (k) { var p = new URL(k.url).pathname, a = SCOPE + 'part/' + n + '/'; return p.indexOf(a) === 0 && !(keep && p.indexOf(a + String(keep).replace(/[^\w]/g, '') + '/') === 0); }).map(function (k) { return c.delete(k); }));
+      });
+    }).catch(function () {});
+  }
+  function partLoad(n, etag, size) {
+    var acc = { parts: [], got: 0, seg: 0, buf: [], len: 0 };
+    return partDrop(n, etag).then(function () { return caches.open(PARTC); }).then(function (c) {
+      function next() {
+        return c.match(partKey(n, etag, acc.seg)).then(function (r) { return r ? r.arrayBuffer() : null; }).then(function (b) {
+          if (!b || !b.byteLength) return acc;
+          acc.parts.push(new Uint8Array(b)); acc.got += b.byteLength; acc.seg++;
+          return next();
+        });
+      }
+      return next();
+    }).then(function () { return acc.got < size ? acc : partDrop(n).then(function () { return { parts: [], got: 0, seg: 0, buf: [], len: 0 }; }); }, function () { return { parts: [], got: 0, seg: 0, buf: [], len: 0 }; });
+  }
+  function partSave(n, etag, acc) {
+    if (!acc.len) return Promise.resolve();
+    var u = new Uint8Array(acc.len), o = 0, i = acc.seg++;
+    acc.buf.forEach(function (p) { u.set(p, o); o += p.length; });
+    acc.buf = []; acc.len = 0;
+    return caches.open(PARTC).then(function (c) { return c.put(partKey(n, etag, i), new Response(u)); }).catch(function () {});
+  }
+  function takeBytes(base, cfg, n, etag, before, all, size) {
+    return partLoad(n, etag, size).then(function (acc) {
+      var none = 0, said = 0, last = 0;
+      function read(r) {
+        if (acc.got && r.headers.get('X-From') !== String(acc.got)) { acc = { parts: [], got: 0, seg: 0, buf: [], len: 0 }; return partDrop(n).then(function () { return read2(r); }); }
+        return read2(r);
+      }
+      function take(v) { acc.parts.push(v); acc.got += v.length; acc.buf.push(v); acc.len += v.length; return acc.len >= SEG ? partSave(n, etag, acc) : null; }
+      function read2(r) {
+        if (!r.body || !r.body.getReader) return r.arrayBuffer().then(function (b) { return take(new Uint8Array(b)); });
+        var rd = r.body.getReader();
+        function more() {
+          var t, quiet = new Promise(function (_, no) { t = setTimeout(function () { try { rd.cancel(); } catch (e) {} no(new Error('nothing comes')); }, 30000); });
+          return Promise.race([rd.read(), quiet]).then(function (x) {
+            clearTimeout(t);
+            if (x.done) return;
+            return Promise.resolve(take(x.value)).then(function () {
+              var now = Date.now();
+              if (BC && now - last > 300) { last = now; BC.postMessage({ t: 'phprog', got: before + acc.got, bytes: all }); }
+              return more();
+            });
+          }, function (e) { clearTimeout(t); throw e; });
+        }
+        return more();
+      }
+      function attempt() {
+        var at = acc.got;
+        return phFetch(base, cfg, n + (at ? '?from=' + at : '')).then(function (r) {
+          if (!r.ok) { var e = new Error('photo pack HTTP ' + r.status); e.http = 1; throw e; }
+          return read(r);
+        }).catch(function (e) { if (e && e.http) throw e; }).then(function () {           // a connection that broke off, however it looks
+          if (acc.got === size) {
+            var u = new Uint8Array(size), o = 0;
+            acc.parts.forEach(function (p) { u.set(p, o); o += p.length; });
+            return u.buffer;
+          }
+          if (acc.got > size) return partDrop(n).then(function () { throw new Error('photo pack incomplete'); });
+          return partSave(n, etag, acc).then(function () {
+            none = acc.got - at > 16384 ? 0 : none + 1;
+            if (!said++) gateNote('photo', 'short ' + n + ' ' + acc.got + '/' + size);
+            if (none >= 3) throw new Error('photo pack incomplete');
+            return new Promise(function (res) { setTimeout(res, none ? 1500 * none : 400); }).then(attempt);
+          });
+        });
+      }
+      return attempt();
+    });
+  }
   function takePack(base, cfg, n, etag, before, all, size) {
     if (!packRun[n]) {
-      /* the size must be the one of the list, to the byte: a connection that broke off looks like an ordinary end here */
-      var tries = 0, once = function () {
-        return phFetch(base, cfg, n).then(function (r) {
-          if (!r.ok) throw new Error('photo pack HTTP ' + r.status);
-          return readBodyPh(r, before, all);
-        }).then(function (buf) {
-          if (buf.byteLength === size) return buf;
-          gateNote('photo', 'short ' + n + ' ' + buf.byteLength + '/' + size);
-          if (++tries < 3) return new Promise(function (res) { setTimeout(res, 800 * tries); }).then(once);
-          throw new Error('photo pack incomplete');
-        });
-      };
-      packRun[n] = once().then(function (buf) {
+      packRun[n] = takeBytes(base, cfg, n, etag, before, all, size).then(function (buf) {
         return Promise.all([caches.open(PHC), get('phpacks')]).then(function (a) {
-          var c = a[0], items = phSplit(buf), old = a[1] && a[1][n] && a[1][n].names || [];
+          var c = a[0], items, old = a[1] && a[1][n] && a[1][n].names || [];
+          try { items = phSplit(buf); } catch (e) { return partDrop(n).then(function () { throw e; }); }       // put together badly: from the beginning
           var lost = 0, at = 0, some = function () {                                       // a few at a time
             if (at >= items.length) return Promise.resolve();
             var part = items.slice(at, at + 24); at += 24;
@@ -565,7 +634,7 @@
             return Promise.all(old.filter(function (x) { return now.indexOf(x) < 0; }).map(function (x) { return c.delete(phKey(x)); })).then(function () {
               /* read again just before: another pack may have come meanwhile */
               return kv('readwrite', function (st) { var q = st.get('phpacks'); q.onsuccess = function () { var v = q.result || {}; v[n] = { etag: etag, names: now, size: size }; st.put(v, 'phpacks'); }; return null; });
-            });
+            }).then(function () { return partDrop(n); });
           });
         });
       });
@@ -731,25 +800,6 @@
     if (opt && opt.only) { onlyRun[opt.only] = run; run.then(function () { delete onlyRun[opt.only]; }); }
     if (!(opt && opt.only)) { phRunning = run; phManual = !!(opt && opt.manual); run.then(function () { phRunning = null; }); }
     return run;
-  }
-  /* body of a pack with progress over all photos ("got" counts the packs already here) */
-  function readBodyPh(r, before, all) {
-    if (!r.body || !r.body.getReader) return r.arrayBuffer();
-    var rd = r.body.getReader(), parts = [], got = 0, last = 0;
-    function more() {
-      return rd.read().then(function (x) {
-        if (x.done) {
-          var u = new Uint8Array(got), o = 0;
-          parts.forEach(function (p) { u.set(p, o); o += p.length; });
-          return u.buffer;
-        }
-        parts.push(x.value); got += x.value.length;
-        var now = Date.now();
-        if (BC && now - last > 300) { last = now; BC.postMessage({ t: 'phprog', got: before + got, bytes: all }); }
-        return more();
-      });
-    }
-    return more();
   }
   /* one photo for the page: decrypted from its cached blob; null when it is not on this device */
   function phPhoto(name, k) {

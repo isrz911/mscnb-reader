@@ -94,7 +94,10 @@ function schema(db) {
     'CREATE TABLE IF NOT EXISTS policy (k TEXT PRIMARY KEY, v TEXT)',
     'CREATE TABLE IF NOT EXISTS invites (id TEXT PRIMARY KEY, adm TEXT, made INTEGER, st TEXT, name TEXT, ua TEXT, land TEXT, pubs TEXT, pube TEXT, mac TEXT, eph TEXT, iv TEXT, wrap TEXT)',
     'CREATE TABLE IF NOT EXISTS push (adm TEXT PRIMARY KEY, url TEXT, p256 TEXT, auth TEXT, since INTEGER, ok INTEGER, bad INTEGER)',
-  ].map((s) => db.prepare(s))).catch((e) => { ready = null; throw e; });
+  ].map((s) => db.prepare(s))).then(async () => {                              // r38: phone and position, also in a database of before
+    const have = (await db.prepare('PRAGMA table_info(devices)').all()).results.map((x) => x.name);
+    for (const col of ['phone', 'job']) if (have.indexOf(col) < 0) await db.prepare('ALTER TABLE devices ADD COLUMN ' + col + ' TEXT').run().catch(() => {});
+  }).catch((e) => { ready = null; throw e; });
   return ready;
 }
 async function policy(db) {
@@ -188,14 +191,14 @@ async function slow(c, mail) {
 }
 async function waiting(c, d, proof) {
   await c.db.batch([c.db.prepare("UPDATE devices SET st = 'wait', proof = ?, code = NULL WHERE id = ?").bind(proof, d.id), log(c, proof ? 'proved' : 'nomail', { did: d.id, mail: d.mail, info: d.name })]);
-  c.waitUntil(push(c, { kind: 'ask', title: 'Access request: ' + d.name, body: d.mail + '\n' + d.ua + '\nNumber ' + numOf(d.id), tag: 'ask-' + d.id }));
+  c.waitUntil(push(c, { kind: 'ask', title: 'Access request: ' + d.name, body: [d.job, d.mail, d.ua, 'Number ' + numOf(d.id)].filter(Boolean).join('\n'), tag: 'ask-' + d.id }));
   if (c.env.ADMIN_MAIL && mailSet(c)) await send(c, { kind: 'admin', to: c.env.ADMIN_MAIL, subject: `${TITLE[c.ed]}: access request, ${d.name}`,
     text: `${d.name} <${d.mail}>\n${d.ua}\nNumber ${numOf(d.id)}\nMailbox ${proof ? 'proved by the code' : 'NOT proved (no mail came): call and compare the number'}\n\nAllow or refuse: ${c.origin}/access/` });
 }
 
 const mailSet = (c) => !!(c.env.MAIL || c.env.MAIL_URL);
 async function start(c, b) {
-  const mail = mailOf(b.mail), name = clean(b.name, 60);
+  const mail = mailOf(b.mail), name = clean(b.name, 60), phone = clean(b.phone, 30).replace(/[^0-9+ ()./-]/g, ''), job = clean(b.job, 60);
   if (!mail || name.length < 2 || !(await point(b.pubs, 'ECDSA')) || !(await point(b.pube, 'ECDH'))) return J({ st: 'bad' }, 400);
   const id = (await sha(b.pubs + '|' + b.pube)).slice(0, 24), pol = await policy(c.db);
   const [old, who] = await Promise.all([c.db.prepare('SELECT * FROM devices WHERE id = ?').bind(id).first(), c.db.prepare('SELECT * FROM people WHERE mail = ?').bind(mail).first()]);
@@ -206,9 +209,10 @@ async function start(c, b) {
     await log(c, 'refused', { mail, info: 'domain, ' + name }).run(); return J({ st: 'domain' });
   }
   const d = { id, mail, name, lang: b.lang === 'it' ? 'it' : 'en', ua: clean(b.ua, 120), n1: rand(12) };
-  await c.db.prepare('INSERT INTO devices (id, ed, mail, name, ua, kind, lang, st, pubs, pube, made, n1, land) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ' +
-    'ON CONFLICT (id) DO UPDATE SET mail = excluded.mail, name = excluded.name, lang = excluded.lang, n1 = excluded.n1')
-    .bind(id, c.ed, mail, name, d.ua, kindOf(d.ua), d.lang, 'code', b.pubs, b.pube, c.now, d.n1, c.land).run();
+  await c.db.prepare('INSERT INTO devices (id, ed, mail, name, ua, kind, lang, st, pubs, pube, made, n1, land, phone, job) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ' +
+    'ON CONFLICT (id) DO UPDATE SET mail = excluded.mail, name = excluded.name, lang = excluded.lang, n1 = excluded.n1, phone = excluded.phone, job = excluded.job')
+    .bind(id, c.ed, mail, name, d.ua, kindOf(d.ua), d.lang, 'code', b.pubs, b.pube, c.now, d.n1, c.land, phone, job).run();
+  Object.assign(d, { phone, job });
   if (!mailSet(c)) { await waiting(c, d, 0); return J({ st: 'wait', did: id, n: d.n1, num: numOf(id) }); }
   return J({ st: (await newCode(c, d)) ? 'code' : 'mail', did: id, n: d.n1, num: numOf(id) });
 }
@@ -245,6 +249,27 @@ async function state(c, b, d) {
   return back('ok', { n, t, exp: TICKET, lease: pol.lease, took: ev.length, wrap: b.need ? { eph: d.eph, iv: d.iv, wrap: d.wrap } : undefined });
 }
 
+/* r37 (01.12.2026, weak connections): ?from=<byte> gives the rest of a pack, so that a device goes on where its connection broke
+   off. PART: the parts as upload_data.py cuts them. Only the bytes to skip are touched here, the rest is passed on as it comes. */
+const PART = 24 * 1024 * 1024;
+function fromOf(request, size) {
+  const v = Math.floor(+(new URL(request.url).searchParams.get('from') || 0));
+  return v > 0 && v < size ? v : 0;
+}
+async function passOn(stream, skip, writable) {
+  if (skip) {
+    const rd = stream.getReader();
+    let left = skip, tail = null;
+    while (left > 0) {
+      const x = await rd.read();
+      if (x.done) throw new Error('part too short');
+      if (x.value.length > left) { tail = x.value.subarray(left); left = 0; } else left -= x.value.length;
+    }
+    rd.releaseLock();
+    if (tail) { const w = writable.getWriter(); await w.write(tail); w.releaseLock(); }
+  }
+  await stream.pipeTo(writable, { preventClose: true });
+}
 /* the encrypted data and the photos: the same bytes as functions/data, for a device with a fresh ticket */
 async function data(c, rest) {
   const { request, env } = c;
@@ -282,17 +307,20 @@ async function data(c, rest) {
   if (!p) return nothing();
   const etag = '"' + p.etag + '"', h = headers({ ETag: etag, 'Content-Type': 'application/octet-stream', 'X-Size': String(p.size) });
   if (inm && inm === etag) return new Response(null, { status: 304, headers: h });
-  h.set('Content-Length', String(p.size));
+  const from = fromOf(request, p.size);
+  h.set('Content-Length', String(p.size - from));
+  if (from) h.set('X-From', String(from));
   if (request.method === 'HEAD') return new Response(null, { status: 200, headers: h });
   const key = (i) => c.ed + ':ph:' + rest[1] + ':' + p.etag + ':' + i, n = p.parts || 1;
-  const first = await env.DATA.get(key(0), { type: 'stream' });
+  const i0 = n > 1 ? Math.min(n - 1, Math.floor(from / PART)) : 0, skip = from - i0 * PART;
+  const first = await env.DATA.get(key(i0), { type: 'stream' });
   if (!first) return nothing();
-  if (n === 1) return new Response(first, { status: 200, headers: h });
+  if (i0 === n - 1 && !skip) return new Response(first, { status: 200, headers: h });
   const { readable, writable } = new TransformStream();
   c.waitUntil((async () => {
     try {
-      await first.pipeTo(writable, { preventClose: true });
-      for (let i = 1; i < n; i++) {
+      await passOn(first, skip, writable);
+      for (let i = i0 + 1; i < n; i++) {
         const s = await env.DATA.get(key(i), { type: 'stream' });
         if (!s) throw new Error('part missing');
         await s.pipeTo(writable, { preventClose: true });
@@ -369,7 +397,7 @@ async function admin(c, op, raw) {
   const done = async (list) => { await c.db.batch(list); return J({ st: 'ok' }); };
   if (op === 'list') {
     const [p, d, l, pol, mo, me, adm] = await Promise.all([c.db.prepare('SELECT * FROM people ORDER BY name').all(),
-      c.db.prepare('SELECT id, ed, mail, name, ua, kind, st, proof, pube, made, allowed, seen, looks, land FROM devices ORDER BY made DESC LIMIT 500').all(),
+      c.db.prepare('SELECT id, ed, mail, name, ua, kind, st, proof, pube, made, allowed, seen, looks, land, phone, job FROM devices ORDER BY made DESC LIMIT 500').all(),
       c.db.prepare("SELECT * FROM log WHERE ev NOT IN ('mailok', 'push') ORDER BY id DESC LIMIT ?").bind(Math.min(1000, +b.log || 200)).all(), policy(c.db),
       c.db.prepare("SELECT MAX(at) AS t FROM log WHERE ev = 'mailok'").first(), c.db.prepare("SELECT MAX(at) AS t, MIN(at) AS f FROM log WHERE ev = 'mailerr' AND at > COALESCE((SELECT MAX(at) FROM log WHERE ev = 'mailok'), 0)").first(), c.db.prepare('SELECT id, name, since FROM admins ORDER BY since').all()]);
     return J({ st: 'ok', now: c.now, people: p.results, devices: d.results.map((x) => Object.assign(x, { num: numOf(x.id) })), log: l.results.map((x) => { delete x.ip; return x; }), policy: pol, admin: a.name, me: a.id, pin: !!pinRow, admins: adm.results, push: { key: (await vapid(c)).pub, mine: (await c.db.prepare('SELECT since, ok, bad, url FROM push WHERE adm = ?').bind(a.id).first()) || null }, mail: { set: !!(c.env.MAIL || c.env.MAIL_URL), ok: mo.t || 0, bad: me.t || 0, since: me.f || 0 } });

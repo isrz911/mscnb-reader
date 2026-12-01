@@ -78,6 +78,27 @@ export async function onRequest(context) {
   return new Response(body, { status: 200, headers: h });
 }
 
+/* r37 (01.12.2026, weak connections): ?from=<byte> gives the rest of a pack, so that a device goes on where its connection broke
+   off. PART: the parts as upload_data.py cuts them. Only the bytes to skip are touched here, the rest is passed on as it comes. */
+const PART = 24 * 1024 * 1024;
+function fromOf(request, size) {
+  const v = Math.floor(+(new URL(request.url).searchParams.get('from') || 0));
+  return v > 0 && v < size ? v : 0;
+}
+async function passOn(stream, skip, writable) {
+  if (skip) {
+    const rd = stream.getReader();
+    let left = skip, tail = null;
+    while (left > 0) {
+      const x = await rd.read();
+      if (x.done) throw new Error('part too short');
+      if (x.value.length > left) { tail = x.value.subarray(left); left = 0; } else left -= x.value.length;
+    }
+    rd.releaseLock();
+    if (tail) { const w = writable.getWriter(); await w.write(tail); w.releaseLock(); }
+  }
+  await stream.pipeTo(writable, { preventClose: true });
+}
 /* r19: the photo list and the packs */
 async function photos(context, ed, rest) {
   const { request, env } = context;
@@ -107,18 +128,21 @@ async function photos(context, ed, rest) {
   const h = headers({ ETag: etag, 'Content-Type': 'application/octet-stream', 'X-Size': String(p.size) });
   const inm = (request.headers.get('If-None-Match') || '').replace(/^W\//, '');
   if (inm && inm === etag) return new Response(null, { status: 304, headers: h });
-  h.set('Content-Length', String(p.size));
+  const from = fromOf(request, p.size);
+  h.set('Content-Length', String(p.size - from));
+  if (from) h.set('X-From', String(from));
   if (request.method === 'HEAD') return new Response(null, { status: 200, headers: h });
   const keys = [];
   for (let i = 0; i < (p.parts || 1); i++) keys.push(ed + ':ph:' + name + ':' + p.etag + ':' + i);
-  const first = await env.DATA.get(keys[0], { type: 'stream' });
+  const i0 = keys.length > 1 ? Math.min(keys.length - 1, Math.floor(from / PART)) : 0, skip = from - i0 * PART;
+  const first = await env.DATA.get(keys[i0], { type: 'stream' });
   if (!first) return nothing();
-  if (keys.length === 1) return new Response(first, { status: 200, headers: h });
+  if (i0 === keys.length - 1 && !skip) return new Response(first, { status: 200, headers: h });
   const { readable, writable } = new TransformStream();
   context.waitUntil((async () => {
     try {
-      await first.pipeTo(writable, { preventClose: true });
-      for (let i = 1; i < keys.length; i++) {
+      await passOn(first, skip, writable);
+      for (let i = i0 + 1; i < keys.length; i++) {
         const s = await env.DATA.get(keys[i], { type: 'stream' });
         if (!s) throw new Error('part missing');
         await s.pipeTo(writable, { preventClose: true });

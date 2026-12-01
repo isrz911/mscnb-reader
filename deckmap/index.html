@@ -14,9 +14,9 @@
    without the key; without a manifest Safari keeps the page address. Added from script, so that Safari (which reads a
    manifest link as soon as it sees it) never gets it. */
 (function () {
-  var ua = navigator.userAgent;
-  if (/iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) return;
-  if (/Macintosh/.test(ua) && /Version\/\d+.*Safari/.test(ua) && !/Chrome|Chromium|Edg|Firefox/.test(ua)) return;   // r26: "Add to Dock" of Safari on a Mac, too
+  var ua = navigator.userAgent, gate = '';             // r31: behind the gate the address has no key, so every browser gets the manifest
+  if (!gate && /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) return;
+  if (!gate && /Macintosh/.test(ua) && /Version\/\d+.*Safari/.test(ua) && !/Chrome|Chromium|Edg|Firefox/.test(ua)) return;   // r26: "Add to Dock" of Safari on a Mac, too
   var m = document.createElement('link'); m.rel = 'manifest'; m.href = 'reader.webmanifest';
   document.head.appendChild(m);
 })();
@@ -51,6 +51,14 @@
   .btn[aria-disabled="true"] { opacity: .45; pointer-events: none; }
   textarea { width: 100%; min-height: 90px; font: 13px/1.3 ui-monospace, monospace; padding: 8px; border-radius: 8px; border: 1px solid #c9c5bb; }
   .hide { display: none !important; }
+  #c-gate label { display: block; margin: 12px 0 0; font-size: 14px; color: var(--mut); }
+  #c-gate input { display: block; width: 100%; margin: 4px 0 0; padding: 13px 14px; border: 1px solid #c9c5bb; border-radius: 10px; font: inherit; font-size: 16px; color: var(--ink); background: #fff; }      /* 16px: an iPhone zooms in on smaller fields */
+  #c-gate input:focus { outline: 2px solid var(--ink); outline-offset: 1px; }
+  #g-code { font-size: 26px !important; letter-spacing: .3em; text-align: center; font-variant-numeric: tabular-nums; }
+  #g-num { margin: 12px 0 4px; text-align: center; font-size: 44px; font-weight: 700; letter-spacing: .12em; font-variant-numeric: tabular-nums; }
+  #g-more { margin-top: 12px; display: flex; flex-wrap: wrap; gap: 4px 18px; }
+  #g-more button { background: none; border: 0; padding: 6px 0; color: var(--ink); font: inherit; font-size: 15px; text-decoration: underline; cursor: pointer; }
+  #g-foot { margin-top: 14px; font-size: 13px; }
   #prog { height: 4px; background: #e6e3dc; border-radius: 2px; overflow: hidden; margin-top: 8px; }
   #prog i { display: block; height: 100%; width: 0; background: var(--bronze); transition: width .2s; }
   .foot { text-align: center; margin-top: 18px; }
@@ -89,6 +97,27 @@
 <header><img src="icon-192.png?v=4bebdb09" alt=""><div><b id="h-name">MSC Deck Map</b><span id="h-sub">Data reader</span></div></header>
 <main>
   <div class="card hide" id="c-msg"><p id="msg"></p><div id="prog" class="hide"><i></i></div></div>
+
+  <div class="card hide" id="c-gate">
+    <h2 id="g-h"></h2>
+    <p id="g-t"></p>
+    <form id="g-form" class="hide" autocomplete="on">
+      <label><span id="g-l-mail"></span><input id="g-mail" type="email" name="email" autocomplete="email" autocapitalize="off" spellcheck="false" maxlength="100" required></label>
+      <label><span id="g-l-name"></span><input id="g-name" type="text" name="name" autocomplete="name" maxlength="60" required></label>
+      <label><span id="g-l-job"></span><input id="g-job" type="text" name="organization-title" autocomplete="organization-title" maxlength="60" required></label>
+      <label><span id="g-l-phone"></span><input id="g-phone" type="tel" name="tel" autocomplete="tel" maxlength="30" pattern="[0-9+ \(\).\/\-]{6,30}" required></label>
+      <button class="btn main" id="g-send"></button>
+    </form>
+    <form id="g-code-f" class="hide">
+      <input id="g-code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" required>
+      <button class="btn main" id="g-ok"></button>
+    </form>
+    <div id="g-num" class="hide"></div>
+    <p id="g-err" class="err hide" role="alert"></p>
+    <div id="g-more" class="hide"><button id="g-again"></button><button id="g-nomail"></button><button id="g-other"></button></div>
+    <button class="btn main hide" id="g-act"></button>
+    <p class="mut" id="g-foot"></p>
+  </div>
 
   <div class="card hide" id="c-setup">
     <p id="t-setup"></p>
@@ -149,6 +178,7 @@
     hsT: 'Metti {s} nella schermata Home', hsS: 'Pochi tocchi, una volta sola. Poi aprila dall’icona.',
     hsNew: ['Tocca <b>☰</b> accanto all’indirizzo', 'Tocca <b>Condividi</b>', 'Tocca la freccia <b>⌄</b>, poi <b>Aggiungi alla schermata Home</b>',
       'Disattiva <b>“Apri come app web”</b>, poi tocca <b>Aggiungi</b>'],
+    hsOn: ['Lascia <b>“Apri come app web”</b> attivo (verde), poi tocca <b>Aggiungi</b>', 'Apri la nuova icona <b>{s}</b> e chiedi lì l’accesso'], hsFirst: 'Prima l’icona, poi la richiesta di accesso dall’icona.', hsTab: 'Senza icona, qui in Safari',
     hsOld: ['Tocca <b>Condividi</b> in basso', 'Scorri e tocca <b>Aggiungi alla schermata Home</b>', 'Tocca <b>Aggiungi</b>'],
     hsCap: ['Tocca ☰ accanto all’indirizzo', 'Condividi', 'La freccia ⌄', 'Aggiungi alla schermata Home', 'Disattiva “Apri come app web”, poi Aggiungi'],
     hsNote: 'Non vedi ☰ o Condividi? Apri prima questa pagina in Safari.', pic: 'Mostra le immagini', picHide: 'Nascondi le immagini', later: 'Più tardi',
@@ -159,7 +189,17 @@
     nosw: 'questo browser non può conservare l’app (finestra privata?)', dl: 'Download dei dati…', dlErr: 'Download non riuscito: ',
     upToDate: 'Per ora non ci sono dati più recenti di questi.', newer: 'Nuovi dati salvati: ',
     getNow: 'Scarica i dati ora', getNowMb: 'Scarica i dati ora ({mb} MB)', pendMb: 'Scarica i nuovi dati ({mb} MB)',
-    mobile: 'Rete mobile: i dati si scaricano solo quando tocchi il pulsante. Con il Wi‑Fi arrivano da soli.'
+    mobile: 'Rete mobile: i dati si scaricano solo quando tocchi il pulsante. Con il Wi‑Fi arrivano da soli.',
+    gH: 'Accesso', gT: 'Inserisci i tuoi dati di lavoro. Nella schermata dopo vedi un numero: comunicalo a chi ti ha dato questo link. Una volta sola per questo dispositivo.', gMail: 'E-mail di lavoro', gName: 'Nome e cognome', gJob: 'Ruolo', gPhone: 'Telefono', gSend: 'Invia la richiesta',
+    gCodeT: 'Abbiamo mandato un codice di 6 cifre a {m}. Vale 15 minuti.', gOk: 'Conferma', gAgain: 'Invia di nuovo', gNoMail: 'L’e-mail non arriva', gOther: 'Altra e-mail',
+    gWaitH: 'In attesa di conferma', gWaitT: 'La richiesta è stata inviata. Comunica questo numero, a voce o per telefono, a chi ti ha dato il link:', gWaitF: 'Appena l’accesso è concesso, i dati si aprono da soli. Puoi chiudere questa pagina e tornare più tardi.',
+    gOffH: 'Accesso chiuso', gOffT: 'L’accesso di questo dispositivo è stato chiuso e i dati sono stati rimossi.', gAsk: 'Chiedi di nuovo l’accesso',
+    gDupH: 'Accesso sospeso', gDupT: 'La chiave di questo dispositivo è stata usata in due posti. I dati tornano quando il responsabile conferma di nuovo questo dispositivo. Numero:', gCheck: 'Controlla ora',
+    gLeaseH: 'Collegati una volta', gLeaseT: 'Questo dispositivo non si collega da molto tempo. Collegalo a Internet: i dati si aprono subito dopo il controllo.',
+    gMailH: 'E-mail non inviata', gMailT: 'Ora non possiamo mandare il codice a {m}. Invia la richiesta senza codice: il responsabile la conferma con te per telefono.', gMailB: 'Invia la richiesta senza codice',
+    gFoot: 'Nome, e-mail, ruolo, telefono, dispositivo e orari di apertura vengono registrati per il responsabile dei dati.',
+    gE: { domain: 'Questo indirizzo non è ammesso. Usa l’e-mail di lavoro.', slow: 'Troppi codici richiesti. Riprova tra un’ora.', no: 'L’accesso per questo indirizzo è chiuso.', bad: 'Controlla l’indirizzo e il nome.',
+      mail: 'Non è stato possibile mandare l’e-mail. Riprova, oppure tocca “L’e-mail non arriva”.', code: 'Codice errato. Tentativi rimasti: {n}.', late: 'Il codice non vale più. Chiedine uno nuovo.', net: 'Nessun collegamento. Riprova.', unknown: 'Questa richiesta non c’è più. Chiedi di nuovo l’accesso.', sent: 'Nuovo codice inviato.' }
   } : {
     sub: 'Data reader', setup: 'Open the access link you received (e-mail or QR code), or paste it here.', save: 'Save',
     when: 'Data of ', none: 'No data on this device yet: do steps 1 and 2 below.', open: 'Open',
@@ -174,6 +214,7 @@
     hsT: 'Put {s} on your Home Screen', hsS: 'A few taps, once. Then open it from the icon.',
     hsNew: ['Tap <b>☰</b> next to the address', 'Tap <b>Share</b>', 'Tap <b>View More ⌄</b>, then <b>Add to Home Screen</b>',
       'Turn <b>off</b> “Open as Web App”, then tap <b>Add</b>'],
+    hsOn: ['Leave <b>“Open as Web App”</b> on (green), then tap <b>Add</b>', 'Open the new icon <b>{s}</b> and ask for access there'], hsFirst: 'First the icon, then the request for access from the icon.', hsTab: 'Without an icon, here in Safari',
     hsOld: ['Tap <b>Share</b> at the bottom', 'Scroll down, tap <b>Add to Home Screen</b>', 'Tap <b>Add</b>'],
     hsCap: ['Tap ☰ next to the address', 'Share', 'View More ⌄', 'Add to Home Screen', 'Turn off “Open as Web App”, then Add'],
     hsNote: 'No ☰ or Share? Open this page in Safari first.', pic: 'Show pictures', picHide: 'Hide pictures', later: 'Later',
@@ -184,7 +225,17 @@
     nosw: 'this browser cannot keep the app (private window?)', dl: 'Downloading data…', dlErr: 'Download failed: ',
     upToDate: 'There is no newer data than this yet.', newer: 'New data stored: ',
     getNow: 'Download the data now', getNowMb: 'Download the data now ({mb} MB)', pendMb: 'Download the new data ({mb} MB)',
-    mobile: 'Mobile network: data is downloaded only when you tap the button. On Wi‑Fi it comes by itself.'
+    mobile: 'Mobile network: data is downloaded only when you tap the button. On Wi‑Fi it comes by itself.',
+    gH: 'Access', gT: 'Enter your work details. The next screen shows a number: tell it to the person who gave you this link. Once for this device.', gMail: 'Work e-mail', gName: 'Name and surname', gJob: 'Position', gPhone: 'Phone', gSend: 'Send the request',
+    gCodeT: 'We sent a 6-digit code to {m}. It is valid for 15 minutes.', gOk: 'Confirm', gAgain: 'Send again', gNoMail: 'No e-mail came', gOther: 'Other e-mail',
+    gWaitH: 'Waiting for approval', gWaitT: 'Your request was sent. Tell this number, in person or by phone, to the person who gave you the link:', gWaitF: 'The data opens by itself once access is given. You can close this page and come back later.',
+    gOffH: 'Access closed', gOffT: 'Access for this device was closed and the data was removed.', gAsk: 'Ask for access again',
+    gDupH: 'Access on hold', gDupT: 'The key of this device was used in two places. The data comes back when the owner confirms this device again. Number:', gCheck: 'Check now',
+    gLeaseH: 'Connect once', gLeaseT: 'This device has not been online for a long time. Connect it to the Internet: the data opens right after the check.',
+    gMailH: 'No e-mail sent', gMailT: 'We cannot send the code to {m} right now. Send the request without a code: the owner confirms it with you by phone.', gMailB: 'Send the request without a code',
+    gFoot: 'Your name, e-mail, position, phone, device and the times you open the data are recorded for the owner of the data.',
+    gE: { domain: 'This address is not allowed. Use your work e-mail.', slow: 'Too many codes were asked for. Try again in an hour.', no: 'Access for this address is closed.', bad: 'Check the address and the name.',
+      mail: 'The e-mail could not be sent. Try again, or tap “No e-mail came”.', code: 'Wrong code. Tries left: {n}.', late: 'This code is no longer valid. Ask for a new one.', net: 'No connection. Try again.', unknown: 'This request is gone. Ask for access again.', sent: 'New code sent.' }
   };
   var Q = new URLSearchParams(location.search);
   var STANDALONE = (window.matchMedia && matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true;
@@ -245,17 +296,28 @@
     /* updateViaCache none: a new version of the reader (sw.js, reader-core.js) is seen at the next start */
     return navigator.serviceWorker.register('sw.js', { scope: './', updateViaCache: 'none' }).then(function () { return navigator.serviceWorker.ready; });
   }
+  /* r29: the data page sent us straight back: not again by itself (a circle without end), the card with Open is shown */
+  function goOnce() {
+    var t = Date.now(), b;
+    try { b = JSON.parse(sessionStorage.getItem('mscr-go') || '[]').filter(function (x) { return t - x < 8000; }); } catch (e) { b = []; }
+    if (b.length >= 2) { msg(T.stored + (IT ? 'la pagina dei dati non si apre, tocchi Apri' : 'the data page does not open, tap Open'), 'err'); return false; }
+    b.push(t);
+    try { sessionStorage.setItem('mscr-go', JSON.stringify(b)); } catch (e) {}
+    return true;
+  }
   function load() {
     return Promise.all([MSCR.get('cfg'), MSCR.get('cur'), MSCR.get('last')]).then(function (a) {
       cfg = a[0] || null; cur = a[1] || null;
       var l = a[2];
       pend = MSCR.pendOf(l, cur);
+      /* a device that got its access before r29 */
+      if (cfg && cfg.gate && cfg.k) return MSCR.get('cfgp').then(function (p) { return p ? null : MSCR.get('dev').then(function (d) { return d ? MSCR.openPart(cfg, d) : null; }); }).catch(function () {});
     });
   }
 
   function instUI() {
     show('b-inst', !!bip); show('b-how', IOS && !bip);
-    $('t-inst').textContent = fill(bip ? T.instAnd : IOS ? T.instIos : T.inst, { s: SHORT });
+    $('t-inst').textContent = fill(bip ? T.instAnd : IOS ? T.instIos : '' ? T.inst.replace(/ → (disattiva|turn off) “[^”]+”/, '') : T.inst, { s: SHORT });   // behind the gate the icon is a web app
     $('c-install').classList.toggle('attn', !!bip);
   }
 
@@ -264,15 +326,21 @@
     share: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M8 7l4-4 4 4"/><path d="M7 11H6a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-8a1 1 0 0 0-1-1h-1"/></svg>',
     more: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>',
     plus: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="M12 8v8M8 12h8" stroke-linecap="round"/></svg>',
+    on: '<span style="display:inline-block;width:34px;height:20px;border-radius:10px;background:#34c759;position:relative"><span style="position:absolute;right:2px;top:2px;width:16px;height:16px;border-radius:8px;background:#fff"></span></span>',
     off: '<span style="display:inline-block;width:34px;height:20px;border-radius:10px;background:#d1d5db;position:relative"><span style="position:absolute;left:2px;top:2px;width:16px;height:16px;border-radius:8px;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.3)"></span></span>'
   };
-  function hintOpen() {
-    $('hs-t').textContent = fill(T.hsT, { s: SHORT }); $('hs-s').textContent = T.hsS; $('hs-note').textContent = T.hsNote;
+  /* r31: "first" = before the request for access on an iPhone: the app on the Home Screen has storage of its own, which stays (Safari
+     may forget a page after a week without use), so the access is asked for there */
+  var hsFirst = false, gTab = false;
+  function hintOpen(first) {
+    hsFirst = first === true;
+    $('hs-t').textContent = fill(T.hsT, { s: SHORT }); $('hs-s').textContent = hsFirst ? T.hsFirst : T.hsS; $('hs-note').textContent = T.hsNote;
     var steps = NEWIOS ? T.hsNew : T.hsOld, ics = NEWIOS ? ['menu', 'share', 'more', 'off'] : ['share', 'plus', 'plus'];
+    if (hsFirst) { steps = (NEWIOS ? steps.slice(0, 3).concat(T.hsOn) : steps.concat(T.hsOn.slice(1))).map(function (x) { return fill(x, { s: SHORT }); }); ics = NEWIOS ? ['menu', 'share', 'more', 'on', 'plus'] : ['share', 'plus', 'plus', 'plus']; }
     $('hs-steps').innerHTML = steps.map(function (t, i) {
       return '<li><span class="n">' + (i + 1) + '</span><span class="ic">' + ICONS[ics[i]] + '</span><span>' + t + '</span></li>';
     }).join('');
-    show('hs-pic', NEWIOS); $('hs-pic').textContent = T.pic; $('hs-close').textContent = T.later;
+    show('hs-pic', NEWIOS && !hsFirst); $('hs-pic').textContent = T.pic; $('hs-close').textContent = hsFirst ? T.hsTab : T.later;
     show('hs-steps', true); show('hs-pics', false);
     show('hs-arrow', NEWIOS && IPHONE && !STANDALONE);
     show('hs', true);
@@ -293,7 +361,9 @@
   }
 
   function render() {
-    show('c-setup', !cfg); show('c-data', !!cfg); show('c-upd', !!cfg); show('c-forget', !!cfg);
+    if (GATE && cfg) show('c-gate', false);
+    show('c-setup', !cfg && !GATE); show('c-data', !!cfg); show('c-upd', !!cfg); show('c-forget', !!cfg);
+    ['b-get', 'b-file', 't-hint'].forEach(function (x) { show(x, !GATE); });      // with the gate the data only comes by itself
     show('c-install', !!cfg && !STANDALONE);
     instUI();
     if (!cfg) return;
@@ -335,8 +405,109 @@
     });
   }
 
+  /* ---------------------------------------------------------------- the gate (r27): a person gets access on this device */
+  var GATE = '', gTimer = 0, gMode = '';
+  function gErr(k, o) { var t = k ? fill(T.gE[k] || k, o || {}) : ''; $('g-err').textContent = t; $('g-err').className = k === 'sent' ? 'ok' : 'err'; show('g-err', !!t); }
+  function gView(mode, g) {
+    g = g || {}; gMode = mode; clearTimeout(gTimer);
+    ['c-setup', 'c-data', 'c-upd', 'c-install', 'c-forget'].forEach(function (x) { show(x, false); });
+    show('c-gate', true);
+    var h = { form: T.gH, code: T.gH, mail: T.gMailH, wait: T.gWaitH, off: T.gOffH, dup: T.gDupH, lease: T.gLeaseH }, t = { form: T.gT, code: fill(T.gCodeT, { m: g.mail || '' }), mail: fill(T.gMailT, { m: g.mail || '' }), wait: T.gWaitT, off: T.gOffT, dup: T.gDupT, lease: T.gLeaseT };
+    $('g-h').textContent = h[mode]; $('g-t').textContent = t[mode];
+    show('g-form', mode === 'form'); show('g-code-f', mode === 'code'); show('g-more', mode === 'code' || mode === 'mail'); show('g-nomail', mode === 'code');
+    show('g-num', mode === 'wait' || mode === 'dup'); $('g-num').textContent = g.num || '';
+    show('g-act', mode === 'off' || mode === 'dup' || mode === 'lease' || mode === 'mail'); $('g-act').textContent = mode === 'off' ? T.gAsk : mode === 'mail' ? T.gMailB : T.gCheck;
+    $('g-foot').textContent = mode === 'wait' ? T.gWaitF : mode === 'form' || mode === 'code' || mode === 'mail' ? T.gFoot : '';
+    if (mode === 'wait') gTimer = setTimeout(gLook, 8000);
+    if (mode === 'code') $('g-code').focus();
+    if (mode === 'form' && IOS && !STANDALONE && !gTab) hintOpen(true); else if (hsFirst) show('hs', false);
+  }
+  function gLook() {
+    clearTimeout(gTimer);
+    return MSCR.gateState(GATE, 'MSC Deck Map').then(function (r) {
+      gErr('');
+      if (r.st === 'ok') { fresh = true; show('c-gate', false); return load().then(function () { return cfg ? gData() : render(); }); }
+      return MSCR.get('gate').then(function (g) {
+        if (r.st === 'unknown') { return MSCR.gateWipe('unknown').then(function () { gView('form'); gErr('unknown'); }); }
+        if (r.st === 'none') gView('form');
+        else if (r.st === 'off') gView('off');
+        else if (['code', 'wait', 'dup'].indexOf(r.st) >= 0) { if (!(r.st === 'code' && (gMode === 'code' || gMode === 'mail'))) gView(r.st, g); }
+      });
+    }, function () {
+      if (gMode === 'dup' || gMode === 'lease') gErr('net');
+      if (gMode === 'wait') gTimer = setTimeout(gLook, 15000);
+    });
+  }
+  /* access given: the first data, then the page with Open and Install */
+  /* r33: the list of the photos (a small request) is here before the data page opens for the first time: then the page knows that
+     photos come and never says "Photos open in the Live app" (the user's question of 01.12); the photos themselves come later */
+  function phList() {
+    return Promise.race([MSCR.phSync(location.href, { allowed: false }).catch(function () {}), new Promise(function (res) { setTimeout(res, 5000); })]);
+  }
+  function gData() {
+    var autoNet = MSCR.autoAllowed();
+    if (autoNet && !cur) { msg(T.dl); prog(3); dlOn = true; }
+    return MSCR.checkAndRecord(location.href).then(function (r) {
+      dlOn = false; prog(null);
+      if (!r) return MSCR.get('last').then(function (l) { msg(T.dlErr + (l && l.err || ''), 'err'); });
+      if (autoNet) msg('');
+    }).then(phList).then(load).then(function () {
+      render();
+      if (cfg && IOS && !STANDALONE && !later()) hintOpen();
+    });
+  }
+  function gStart() {
+    return Promise.all([MSCR.get('gate'), MSCR.get('gone')]).then(function (a) {
+      var hold = Q.get('hold');
+      if (cfg && (hold === 'dup' || hold === 'lease')) { gView(hold, a[0]); return gLook(); }
+      if (cfg) return false;
+      if (a[0] && a[0].st) { gView(a[0].st === 'code' || a[0].st === 'mail' ? a[0].st : 'wait', a[0]); return gLook(); }
+      gView(a[1] && a[1].why === 'off' ? 'off' : 'form');
+    });
+  }
+  function gBusy(on) { ['g-send', 'g-ok', 'g-act', 'g-again', 'g-nomail', 'g-other'].forEach(function (x) { $(x).disabled = on; }); }
+  function gDo(p, fn) { gBusy(true); gErr(''); p.then(fn).catch(function () { gErr('net'); }).then(function () { gBusy(false); }); }
+  if (GATE) {
+    [['g-l-mail', T.gMail], ['g-l-name', T.gName], ['g-l-job', T.gJob], ['g-l-phone', T.gPhone], ['g-send', T.gSend], ['g-ok', T.gOk], ['g-again', T.gAgain], ['g-nomail', T.gNoMail], ['g-other', T.gOther]].forEach(function (x) { $(x[0]).textContent = x[1]; });
+    var gUa = function () {
+      var os = /iPhone/.test(UA) ? 'iPhone' : IOS ? 'iPad' : /Android/.test(UA) ? 'Android' : /Windows/.test(UA) ? 'Windows' : /Macintosh/.test(UA) ? 'Mac' : 'Other';
+      var br = /Edg/.test(UA) ? 'Edge' : /SamsungBrowser/.test(UA) ? 'Samsung Internet' : /Firefox|FxiOS/.test(UA) ? 'Firefox' : /Chrome|CriOS/.test(UA) ? 'Chrome' : /Safari/.test(UA) ? 'Safari' : 'Browser';
+      return os + ', ' + br + ', ' + screen.width + '×' + screen.height + (STANDALONE ? ', app' : '');
+    };
+    $('g-form').onsubmit = function (e) {
+      e.preventDefault();
+      var mail = $('g-mail').value.trim().toLowerCase();
+      gDo(MSCR.gateStart(GATE, mail, $('g-name').value.trim(), IT ? 'it' : 'en', gUa(), { phone: $('g-phone').value.trim(), job: $('g-job').value.trim() }), function (r) {
+        MSCR.del('gone');
+        if (r.st === 'code' || r.st === 'mail') { $('g-code').value = ''; gView(r.st, { mail: mail }); return; }
+        if (r.st === 'wait') return gLook();
+        if (r.st === 'off' || r.st === 'no' && r.did) return MSCR.gateWipe('off').then(function () { gView('form'); gErr('no'); });
+        gErr(r.st);
+      });
+    };
+    $('g-code-f').onsubmit = function (e) {
+      e.preventDefault();
+      gDo(MSCR.gateSay(GATE, 'code', $('g-code').value.trim()), function (r) {
+        if (r.st === 'wait') return gLook();
+        if (r.st === 'unknown' || r.st === 'off') return gLook();
+        gErr(r.st, { n: r.left }); $('g-code').value = ''; $('g-code').focus();
+      });
+    };
+    $('g-code').oninput = function () { var v = this.value.replace(/\D/g, '').slice(0, 6); if (v !== this.value) this.value = v; };
+    $('g-again').onclick = function () { gDo(MSCR.gateSay(GATE, 'again'), function (r) { if (r.st === 'code' || r.st === 'mail') return MSCR.get('gate').then(function (g) { gView(r.st, g || {}); if (r.st === 'code') gErr('sent'); }); gErr(r.st); }); };
+    $('g-nomail').onclick = function () { gDo(MSCR.gateSay(GATE, 'nomail'), function (r) { return r.st === 'wait' ? gLook() : gErr(r.st); }); };
+    $('g-other').onclick = function () { gDo(MSCR.gateWipe('other'), function () { gView('form'); }); };
+    $('g-act').onclick = function () {
+      if (gMode === 'off') { MSCR.del('gone'); gView('form'); return; }
+      if (gMode === 'mail') { $('g-nomail').onclick(); return; }
+      gDo(gLook(), function () {});
+    };
+    if (MSCR.BC && bcI) bcI.addEventListener('message', function (e) { if (e.data && e.data.t === 'gone' && e.data.why === 'off' && gMode !== 'form') { cfg = null; gView('off'); } });
+    document.addEventListener('visibilitychange', function () { if (!document.hidden && gMode === 'wait') gLook(); });
+  }
+
   function start() {
-    var hash = location.hash.length > 1 ? location.hash : '';
+    var hash = location.hash.length > 1 && !GATE ? location.hash : '';
     var step = Promise.resolve();
     if (hash) step = new Promise(function (res) { res(takeLink(hash)); }).then(function () {
       /* inside the installed app the key is stored now: take it out of the address. In a browser tab it stays, so that
@@ -345,19 +516,22 @@
     }, function (e) { msg(T.link + e.message, 'err'); });
     return step.then(sw).then(load).then(function () {
       if (Q.get('err')) msg(T.stored + Q.get('err'), 'err');
+      if (GATE) return gStart();
+    }).then(function (held) {
+      if (GATE && held !== false) throw GATE;                  // the gate card is on the page, nothing to open yet
       if (cfg && !cur && cfg.src) {          // automatic mode, first data (r17: on mobile data only a look, the tap downloads)
         var autoNet = MSCR.autoAllowed();
         if (autoNet) { msg(T.dl); prog(3); dlOn = true; }
-        return MSCR.checkAndRecord(location.href).then(function (r) { dlOn = false; prog(null); if (!r) return MSCR.get('last').then(function (l) { msg(T.dlErr + (l && l.err || ''), 'err'); }); if (autoNet) msg(''); }).then(load);
+        return MSCR.checkAndRecord(location.href).then(function (r) { dlOn = false; prog(null); if (!r) return MSCR.get('last').then(function (l) { msg(T.dlErr + (l && l.err || ''), 'err'); }); if (autoNet) msg(''); }).then(phList).then(load);
       }
     }).then(function () {
       /* straight to the data, unless the person came here to update, or just opened the access link in a browser tab */
-      if (cfg && cur && !Q.get('manage') && !Q.get('err') && !(fresh && !STANDALONE)) { location.replace('app'); return; }
+      if (cfg && cur && !Q.get('manage') && !Q.get('err') && !(fresh && !STANDALONE) && goOnce()) { location.replace('app'); return; }
       render();
       /* the Home Screen steps in Safari: the first time the access link is opened on this device, and (r14) as long as
          there is no data yet and the card was not put away with "Later" (a reload for a new version keeps it) */
       if (cfg && IOS && !STANDALONE && (fresh || (!(cur && cur.dat) && !later()))) hintOpen();
-    }).catch(function (e) { msg(T.start + e.message, 'err'); render(); });
+    }).catch(function (e) { if (GATE && e === GATE) return; msg(T.start + e.message, 'err'); render(); });
   }
 
   window.addEventListener('beforeinstallprompt', function (e) {
@@ -373,7 +547,7 @@
   };
   $('b-how').onclick = hintOpen;
   $('hs-pic').onclick = hintPics;
-  $('hs-close').onclick = function () { show('hs', false); later(true); };
+  $('hs-close').onclick = function () { show('hs', false); if (hsFirst) gTab = true; else later(true); };
   $('hs').onclick = function (e) { if (e.target === $('hs')) show('hs', false); };
 
   $('b-save').onclick = function () {
@@ -414,13 +588,14 @@
   $('b-forget').onclick = function () {
     if (!confirm(T.forgetQ)) return;
     later(false);
-    Promise.all([MSCR.del('cur'), MSCR.del('cfg'), MSCR.del('last'), MSCR.del('seen'), MSCR.del('phlist'), MSCR.del('phpacks')]).then(function () {
+    Promise.all(MSCR.GATEKEYS.concat(['gone']).map(MSCR.del)).then(function () {
       return navigator.serviceWorker && navigator.serviceWorker.getRegistration ? navigator.serviceWorker.getRegistration('./') : null;
     }).then(function (r) { return r ? r.unregister() : null; }).then(function () {
       var pre = 'msc-reader:' + MSCR.SCOPE + ':';
       return caches && caches.keys ? caches.keys().then(function (ks) { return Promise.all(ks.filter(function (k) { return k.indexOf(pre) === 0 || k === MSCR.PHC; }).map(function (k) { return caches.delete(k); })); }) : null;
     }).then(function () { location.replace('./'); });
   };
+  if (GATE) MSCR.helper();
   start();
 })();
 </script>

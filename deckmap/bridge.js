@@ -7,7 +7,10 @@
 (function () {
   'use strict';
   var IT = /^it\b/i.test(navigator.language || '');
-  function again() { try { if (window.__mscSave) window.__mscSave(); } catch (e) {} location.reload(); }
+  /* r29: the worker cannot read the key here (iOS): this page helps it, and a new opening goes over the reader page */
+  if (window.MSCR) MSCR.helper();
+  try { sessionStorage.removeItem('mscr-go'); } catch (e) {}                 // the data page is here: no circle (index.html, goOnce)
+  function again() { try { if (window.__mscSave) window.__mscSave(); } catch (e) {} if (window.MSCR) location.replace('./?go=1'); else location.reload(); }
   /* r20: did the page know at its start that photos are here (the worker sets the flag before the page's scripts)? */
   var PH_AT_LOAD = !!window.__MSC_PH, phReload = false;
 
@@ -31,7 +34,7 @@
     add('link', { rel: 'icon', href: 'icon-192.png?v=4bebdb09' });
     add('meta', { name: 'apple-mobile-web-app-title', content: 'Deck Map' });
     add('meta', { name: 'application-name', content: 'Deck Map' });
-    if (!ios) add('link', { rel: 'manifest', href: 'reader.webmanifest' });
+    if (!ios || '') add('link', { rel: 'manifest', href: 'reader.webmanifest' });
     /* r17: on an iPhone, in a Safari tab, the address of this page gets the access link (#k=...), so that an icon added
        from here works also as a Home Screen web app (which has storage of its own). Nothing goes to the network: the
        part after # stays in the browser. */
@@ -64,7 +67,7 @@
     return !/Android/i.test(navigator.userAgent);
   }
   function poll(look) {
-    return fetch('state.json?net=' + (netAllowed() ? 1 : 0) + (look && mode === 'auto' ? '&check=1' : ''), { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (s) {
+    return fetch('state.json?net=' + (netAllowed() ? 1 : 0) + (look && mode === 'auto' ? '&check=1&first=' + encodeURIComponent(phHullNow()) : ''), { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (s) {
       mode = s.mode; if (s.batch) { latest = s.batch; latestAt = s.at; } return s;
     }).catch(function () { return null; });
   }
@@ -200,6 +203,20 @@
     var html = '<i></i><span>' + w.replace(/[&<>]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]; }) + '</span><em>' + s + '</em>';
     if (b.innerHTML !== html) { b.innerHTML = html; boxHtml = b.innerHTML; }
   }
+  /* r33 (the user, 01.12: "the data is up to date, and the photos are not, and nothing says so"): photos that are not all here are
+     always shown on the badge, they go on by themselves, and the words in the photo area say what is really going on */
+  var phSeen = 0, phTry = 0, phHold = 0;
+  function phLeft(s) { var p = s && s.ph; return p && p.have < p.total ? p : null; }
+  function online() { return navigator.onLine !== false; }
+  function phNum(p) { return mbs(p.haveBytes) + ' / ' + mbs(p.bytes) + ' MB'; }
+  function phHullNow() { try { return String(window.__DM.ST.hull || ''); } catch (e) { return ''; } }
+  function phGo(check) {                                                            // goes on by itself, where downloads are allowed by themselves
+    var open = S && S.ph && S.ph.checked === false;
+    if (!S || document.hidden || !(open || phLeft(S) && S.auto && netAllowed() && online())) return;
+    if (Date.now() - phSeen < 15000 || Date.now() - phTry < 25000 || Date.now() < phHold) return;
+    phTry = Date.now();
+    fetch('state.json?ph=1&net=1&first=' + encodeURIComponent(phHullNow()), { cache: 'no-store' }).catch(function () {});
+  }
   function phWaiting(s) {                          // photos missing and they do not come by themselves here
     var p = s && s.ph;
     return !!(p && p.have < p.total && !(s.auto && netAllowed()));
@@ -219,6 +236,10 @@
     if (s.mode === 'auto' && phWaiting(s)) {
       return hb('new', '\ud83d\udcf7 \u21e3 ' + mbs(s.ph.bytes - s.ph.haveBytes) + ' MB', IT ? 'Tocca per scaricare le foto dei difetti' : 'Tap to download the photos of the defects');
     }
+    var left = s.mode === 'auto' ? phLeft(s) : null;
+    if (!left && s.mode === 'auto' && s.ph && s.ph.checked === false) return hb('busy', '\ud83d\udcf7 ' + (IT ? 'controllo\u2026' : 'checking\u2026'), IT ? 'Controllo delle foto su questo dispositivo' : 'The photos on this device are being checked');
+    if (left) return hb('busy', '\ud83d\udcf7 ' + phNum(left), online() ? (IT ? 'Foto non ancora tutte su questo dispositivo: si scaricano da sole. Tocca per continuare ora' : 'Not all photos are on this device yet: they download by themselves. Tap to go on now')
+      : (IT ? 'Foto non ancora tutte su questo dispositivo: collegati a internet' : 'Not all photos are on this device yet: connect to the internet'));
     if (Date.now() < checkedUntil) return hb('ok', '\u2713 ' + lm, (IT ? 'Controllato alle ' : 'Checked at ') + when(s.seen).slice(6) + '. ' + tip);
     if (s.mode === 'manual') return hb(s.age >= 24 ? 'stale' : 'idle', (s.age >= 24 ? '\u26a0 ' : '\u21c5 ') + lm, tip + (IT ? '. Aggiorna i dati' : '. Update the data'));
     hb(s.stale ? 'stale' : 'idle', (s.stale ? '\u26a0 ' : '\u21c5 ') + lm, tip + (IT ? '. Tocca per cercare nuovi dati' : '. Tap to look for new data'));
@@ -228,7 +249,10 @@
     var s = S;
     if (!s || busy || phBusy) return;
     if (s.mode === 'manual') { location.href = './?manage=1'; return; }
-    if (!(s.pend && s.pend.size) && phWaiting(s)) { photosNow(); return; }
+    if (!(s.pend && s.pend.size) && phWaiting(s)) {
+      if (!online()) return say('err', IT ? 'Nessuna connessione' : 'No connection', 3000);
+      photosNow(); return;
+    }
     dataNow();
   }
   /* data now, on any network; the megabytes come from the worker */
@@ -239,12 +263,15 @@
       if (n && n.batch && (n.batch !== shown || otherFile(n.at))) { again(); return; }
       var err = n && n.last && n.last.status === 'err';
       S = n || S; staleBar(n);
-      say(err ? 'err' : 'ok', err ? (IT ? 'Nessuna connessione' : 'No connection') : '\u2713 ' + (IT ? 'Nessun dato pi\u00f9 recente' : 'No newer data yet'), 3000);
+      if (!err && n && n.ph && n.ph.checked === false) { phTry = 0; phGo(true); return render(); }
+      if (!err && phLeft(n)) { phTry = 0; phHold = 0; phGo(); }                // r35: green only when the photos are all here, too
+      say(err ? 'err' : phLeft(n) ? 'busy' : 'ok', err ? (IT ? 'Nessuna connessione' : 'No connection') : phLeft(n) ? '\ud83d\udcf7 ' + phNum(phLeft(n)) : '\u2713 ' + (n && n.ph ? (IT ? 'Dati e foto aggiornati' : 'Data and photos up to date') : IT ? 'Nessun dato pi\u00f9 recente' : 'No newer data yet'), 3000);
     }).catch(function () { busy = false; dataProg = ''; say('err', IT ? 'Nessuna connessione' : 'No connection', 3000); });
   }
   function photosNow() {
     phBusy = true; phText = '\ud83d\udcf7 \u2026'; render();
-    fetch('state.json?ph=1&now=1&net=' + (netAllowed() ? 1 : 0), { cache: 'no-store' }).catch(function () { phBusy = false; phText = ''; render(); });
+    phTry = Date.now();
+    fetch('state.json?ph=1&now=1&net=' + (netAllowed() ? 1 : 0) + '&first=' + encodeURIComponent(phHullNow()), { cache: 'no-store' }).catch(function () { phBusy = false; phText = ''; render(); });
   }
   var bc = null;
   try { bc = new BroadcastChannel('msc-reader:' + new URL('./', location.href).pathname); } catch (e) { bc = null; }
@@ -252,6 +279,8 @@
     var m = e.data || {};
     if (m.t === 'prog' && busy && m.total) { dataProg = mbs(m.got) + ' / ' + mbs(m.total) + ' MB'; render(); }
     if (m.t === 'phprog') phProg(m);
+    if (m.t === 'gone') location.replace('./');                       // r27: access closed, the data of this device is gone
+    if (m.t === 'hold') location.replace('./?hold=' + m.why);
     if (m.t === 'phstate' && !phBusy) poll();
   };
 
@@ -273,7 +302,51 @@
       el.textContent = text;
     });
   }
+  /* r33: a sheet that was built before the list of the photos was here says "Photos open in the Live app": not true in the reader */
+  function phWords() {
+    var say = phWaiting(S) ? (IT ? 'Foto: tocca il pulsante in alto per scaricarle.' : 'Photos: tap the badge at the top to download them.')
+      : !online() ? (IT ? 'Foto non ancora su questo dispositivo: collegati a internet.' : 'Photo not on this device yet: connect to the internet.')
+      : (IT ? 'Le foto si stanno scaricando. Appariranno qui da sole.' : 'The photos are being downloaded. They show here by themselves.');
+    var p = phLeft(S);
+    if (p && online() && !phWaiting(S)) say += ' ' + phNum(p);
+    if (S && S.ver) say += ' (' + S.ver + ')';
+    var say0 = say;
+    [].forEach.call(document.querySelectorAll('iframe'), function (f) {
+      try {
+        say = say0;
+        [].forEach.call(f.contentDocument.querySelectorAll('#empty span, #strip .hint'), function (n) { if (/Live app/.test(n.textContent) || (n.__msc && n.textContent !== say)) { n.__msc = 1; n.textContent = say; } });
+        /* one photo that is not here: the same words; when its pack came, the sheet shows the defect again by itself */
+        var w = f.contentWindow, e = f.contentDocument.getElementById('empty');
+        if (phNone(w)) say = IT ? 'Questa foto non è ancora sul server.' : 'This photo is not on the server yet.';
+        if (e && /not on this computer yet/.test(e.textContent)) { e.__at = Date.now(); e.__no = (/Photo (\d+) of No (\S+?):/.exec(e.textContent) || [])[0] || ''; e.textContent = e.__no + ' ' + say; e.__own = e.textContent; }
+        else if (e && e.__own && e.textContent === e.__own && e.style.display !== 'none') {
+          var own = e.__no + ' ' + say; if (own !== e.__own) e.textContent = e.__own = own;
+          if (online() && Date.now() - e.__at > 6000 && w.cur && typeof w.select === 'function') { e.__at = Date.now(); e.__own = ''; phAgain(f, w); }
+        }
+      } catch (e) {}
+    });
+  }
+  /* is the photo here now (its pack is fetched first, if the network allows it)? then the defect is shown again */
+  var noTry = {};
+  function phNone(w) { var d = w && w.cur; return !!d && online() && !phLeft(S) && noTry[location.origin + '/ph/' + d.h + '/' + ('000' + d.n).slice(-4) + '_01.jpg'] >= 3; }
+  function phAgain(f, w) {
+    var d = w.cur, u = location.origin + '/ph/' + d.h + '/' + ('000' + d.n).slice(-4) + '_01.jpg';
+    fetch(u, { cache: 'no-store' }).then(function (r) {
+      if (r.ok && w.cur === d) { noTry[u] = 0; w.select(d); poll(); return; }
+      noTry[u] = (noTry[u] || 0) + 1; poll();
+      var e = f.contentDocument.getElementById('empty'); if (e && w.cur === d) e.__own = e.textContent;
+    }).catch(function () {});
+  }
+  setInterval(phWords, 500);
+  setInterval(phGo, 5000);
+  window.addEventListener('online', function () { phTry = 0; setTimeout(phGo, 1500); });
   function phProg(m) {
+    if (m.check) {                                                             // r35: the photos on this device are being looked through
+      phSeen = Date.now(); phBusy = false; phText = '\ud83d\udcf7 ' + (IT ? 'controllo ' : 'checking ') + Math.round(100 * m.n / Math.max(1, m.of)) + '%'; render(); return;
+    }
+    phSeen = Date.now();
+    if (m.part) { phBusy = false; phText = ''; phInSheet(null); poll(); return; }   // r33: one pack for the photo on the screen, not all
+    if (m.err && /could not be stored/.test(m.err)) phHold = Date.now() + 600000;     // r34: not again and again
     if (m.done) {
       phBusy = false; phText = '';
       if (m.none) { phInSheet(null); poll(); return; }           // r26: a tap, but there are no photos on the server (any more)

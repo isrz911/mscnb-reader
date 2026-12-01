@@ -210,6 +210,8 @@
   }
   var EV = { code: 'asked for a code', proved: 'mailbox proved', nomail: 'asks for access', allow: 'access given', 'allow-again': 'device confirmed again', deny: 'refused', off: 'device closed', block: 'person closed', unblock: 'person opened again', expect: 'expected',
     refused: 'refused', badcode: 'wrong code', mailerr: 'the e-mail could not be sent', data: 'took new data', open: 'opened', 'open-off': 'opened without network', dup: 'DEVICE KEY IN TWO PLACES', policy: 'rules changed', 'admin-new': 'owner’s browser added', 'admin-refused': 'owner’s page: refused', 'admin-invite': 'code for one more owner’s browser', 'admin-off': 'owner’s browser removed', badpin: 'WRONG PIN', pin: 'PIN set or changed' };
+  /* the phone typed in the form: a tap calls it; it does not prove who the person is */
+  function tel(p) { var d = el('div', 'm'), a = el('a', '', p); a.href = 'tel:' + p.replace(/[^0-9+]/g, ''); a.style.color = 'inherit'; d.appendChild(a); return d; }
   function devRow(x, btns) {
     var l = el('div'); add(l, el('div', '', x.ua || 'device'), el('div', 'm', x.num + '  ·  ' + ED[x.ed] + '  ·  ' + (x.st === 'ok' ? 'last look ' + when(x.seen) + (x.land ? ', ' + x.land : '') : x.st === 'dup' ? 'on hold: key in two places' : x.st === 'off' ? 'closed' : x.st === 'no' ? 'refused' : x.st)));
     return add(el('div', 'dev'), l, add.apply(null, [el('div', 'b')].concat(btns)));
@@ -222,8 +224,8 @@
       if (!list.length) m.appendChild(el('p', 'm', 'Nobody is waiting.'));
       list.forEach(function (x) {
         var who = D.people.filter(function (p) { return p.mail === x.mail; })[0], other = D.devices.filter(function (y) { return y.mail === x.mail && y.ed === x.ed && y.kind === x.kind && y.id !== x.id && (y.st === 'ok' || y.st === 'dup'); })[0], has = D.devices.filter(function (y) { return y.mail === x.mail && y.ed === x.ed && y.kind !== x.kind && y.st === 'ok'; }).map(function (y) { return y.ua; }).join('; '), c = el('div', 'c'), l = el('div');
-        add(l, el('b', '', x.name), el('div', 'm', x.mail), el('div', 'm', x.ua + '  ·  ' + ED[x.ed] + (x.land ? '  ·  ' + x.land : '') + '  ·  ' + when(x.made)),
-          el('div', x.proof ? 'ok' : 'warn', x.proof ? 'Mailbox proved by the code' : 'Ask ' + x.name + ' which number is on the screen: it must be ' + x.num),
+        add(l, el('b', '', x.name), x.job ? el('div', '', x.job) : null, el('div', 'm', x.mail), x.phone ? tel(x.phone) : null, el('div', 'm', x.ua + '  ·  ' + ED[x.ed] + (x.land ? '  ·  ' + x.land : '') + '  ·  ' + when(x.made)),
+          el('div', x.proof ? 'ok' : 'warn', x.proof ? 'Mailbox proved by the code' : 'Ask ' + x.name + ' which number is on the screen: it must be ' + x.num + '. Call a number you know, not only the one typed here'),
           who && who.st === 'expect' ? el('div', 'ok', 'You expect this person') : null, has ? el('div', 'm', 'Also has access on: ' + has) : null, other ? el('div', 'warn', (D.policy.one ? 'Has access on another ' + (x.kind === 'm' ? 'mobile device' : 'computer') + ', it will be closed: ' : 'Has access on another device: ') + other.ua + ', ' + other.num + ', last look ' + when(other.seen)) : null);
         add(c, add(el('div', 'top'), l, el('div', 'num', x.num)), add(el('div', 'b'),
           btn(other && D.policy.one ? 'Allow, close the other' : 'Allow', 'p', function () { return wrap(x.ed, x.id, x.pube).then(function (w) { return call('allow', w); }); }, x.proof ? '' : 'Did ' + x.name + ' tell you the number ' + x.num + '? Anybody can type somebody else’s e-mail, only the number shows who it is.'),
@@ -239,7 +241,8 @@
     ppl: function (m) {
       D.people.forEach(function (p) {
         var dv = D.devices.filter(function (x) { return x.mail === p.mail && ['ok', 'dup', 'off'].indexOf(x.st) >= 0; }), c = el('div', 'c');
-        add(c, add(el('div', 'top'), add(el('div'), el('b', '', p.name || p.mail), el('div', 'm', p.mail)), el('div', p.st === 'ok' ? 'ok' : p.st === 'blocked' ? 'err' : 'm', p.st === 'ok' ? 'has access' : p.st === 'blocked' ? 'closed' : 'expected')));
+        var last = dv.concat(D.devices.filter(function (x) { return x.mail === p.mail; })).filter(function (x) { return x.job || x.phone; })[0] || {};
+        add(c, add(el('div', 'top'), add(el('div'), el('b', '', p.name || p.mail), last.job ? el('div', '', last.job) : null, el('div', 'm', p.mail), last.phone ? tel(last.phone) : null), el('div', p.st === 'ok' ? 'ok' : p.st === 'blocked' ? 'err' : 'm', p.st === 'ok' ? 'has access' : p.st === 'blocked' ? 'closed' : 'expected')));
         dv.forEach(function (x) { c.appendChild(devRow(x, x.st === 'ok' ? [btn('Close', 'd', function (pin) { return call('off', { did: x.id, pin: pin }); }, 'Close this device of ' + p.name + '? Its data is removed at its next look.', true)] : [])); });
         add(c, add(el('div', 'b'), p.st === 'ok' || p.st === 'expect' ? btn('Close the person', 'd', function (pin) { return call('block', { mail: p.mail, pin: pin }); }, 'Close access of ' + (p.name || p.mail) + ' on all devices?', true) : btn('Open again', '', function () { return call('unblock', { mail: p.mail }); }),
           (function () { var b = el('button', 'x', 'Log'); b.onclick = function () { PICK = p.mail; TAB = 'log'; draw(); }; return b; })()));
