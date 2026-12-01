@@ -25,7 +25,8 @@
   .dev { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 10px; display: flex; justify-content: space-between; gap: 10px; align-items: center; }
   .row { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 10px; padding: 7px 0; border-bottom: 1px solid var(--line); font-size: 14px; overflow-wrap: anywhere; }
   input, textarea { width: 100%; padding: 11px 12px; border: 1px solid #c9c5bb; border-radius: 8px; font: inherit; margin: 4px 0 10px; } label { display: block; font-size: 14px; color: var(--mut); }
-  .qr { display: block; width: min(260px, 100%); background: #fff; margin: 8px 0; } .qr path { fill: #000; } .big { font-size: 34px; font-weight: 700; letter-spacing: .1em; margin: 6px 0; font-variant-numeric: tabular-nums; }
+  .ask { background: #fff4d6; color: #4a3500; border-radius: 8px; padding: 12px 14px; margin-top: 10px; }
+  .qr { display: block; width: min(340px, 100%); background: #fff; margin: 8px 0; } .qr path { fill: #000; } .big { font-size: 34px; font-weight: 700; letter-spacing: .1em; margin: 6px 0; font-variant-numeric: tabular-nums; }
   #msg { position: sticky; top: 0; padding: 10px 16px; background: #fff4d6; color: #4a3500; } .hide { display: none !important; }
 </style>
 </head>
@@ -156,7 +157,17 @@
   function when(t) { if (!t) return 'never'; var d = new Date(t), n = new Date(), day = d.toDateString() === n.toDateString() ? 'today' : two(d.getDate()) + '.' + two(d.getMonth() + 1); return day + ' ' + two(d.getHours()) + ':' + two(d.getMinutes()); }
   function btn(text, cls, fn, ask) {
     var b = el('button', 'x ' + (cls || ''), text);
-    b.onclick = function () { if (ask && !confirm(ask)) return; b.disabled = true; say(''); Promise.resolve().then(fn).then(load).catch(function (e) { say(e.message, 'warn'); }).then(function () { b.disabled = false; }); };
+    function go() { b.disabled = true; say(''); Promise.resolve().then(fn).then(load).catch(function (e) { say(e.message, 'warn'); }).then(function () { b.disabled = false; }); }
+    /* the question stands on the page itself: some browsers (a window inside an app) answer a pop-up with "no" without showing it */
+    b.onclick = function () {
+      var old = document.querySelector('.ask'), mine = old && old.from === b;
+      if (old) old.remove();
+      if (!ask) return go();
+      if (mine) return;
+      var q = el('div', 'ask'), y = el('button', 'x ' + (cls === 'd' ? 'd' : 'p'), 'Yes, ' + text.charAt(0).toLowerCase() + text.slice(1)), n = el('button', 'x', 'No'), at = b.closest('.dev') || b.closest('.b') || b;
+      q.from = b; y.onclick = function () { q.remove(); go(); }; n.onclick = function () { q.remove(); };
+      add(q, el('div', '', ask), add(el('div', 'b'), y, n)); at.parentNode.insertBefore(q, at.nextSibling); q.scrollIntoView({ block: 'nearest' });
+    };
     return b;
   }
   var EV = { code: 'asked for a code', proved: 'mailbox proved', nomail: 'no e-mail came, asks anyway', allow: 'access given', 'allow-again': 'device confirmed again', deny: 'refused', off: 'device closed', block: 'person closed', unblock: 'person opened again', expect: 'expected',
@@ -293,7 +304,7 @@
     VIEW[TAB](m);
   }
   function load() {
-    return call('list', { log: 500 }).then(function (r) { D = r; if (document.activeElement && /INPUT|TEXTAREA/.test(document.activeElement.tagName) && TAB === 'set') return; draw(); }, function (e) {
+    return call('list', { log: 500 }).then(function (r) { D = r; if ((document.activeElement && /INPUT|TEXTAREA/.test(document.activeElement.tagName) && TAB === 'set') || document.querySelector('.ask')) return; draw(); }, function (e) {
       if (e.st !== 'no' || !ME) throw e;                                       // removed on another panel: nothing of it stays here
       ME = null; D = null; KEYS = {}; INV = null;
       return Promise.all([del('me'), del('keys')]).then(function () { $('nav').textContent = ''; $('who').textContent = ''; setup(); say('This browser was removed from the owner’s browsers. The data keys were deleted here.', 'warn'); });
@@ -307,14 +318,14 @@
   /* this browser becomes one more of the owner's, with the code of a panel that works */
   function joinView(sec) {
     var m = $('main'), n = el('input'), b = el('button', 'x p', 'Connect'); m.textContent = ''; n.value = uaName();
-    add(m, el('h2', '', 'Make this browser one more owner’s panel'),
+    add(m, el('h2', '', ME ? 'This browser is one of the owner’s already, but has no data keys: get them from the other panel' : 'Make this browser one more owner’s panel'),
       /iPhone|iPad/.test(uaName()) ? el('p', 'c', 'Stay in the place where you will use the panel. A window with “Done” or an X at the top (a scanner, a chat) keeps its data apart: tap the compass there first and connect in Safari. For an icon on the Home Screen: copy the link, open the icon and paste it there.') : null,
       add(el('label', '', 'Name of this device'), n), add(el('div', 'b'), b, /iPhone|iPad/.test(uaName()) && !navigator.standalone ? copyBtn(location.origin + '/access/#add=' + sec) : null));
     b.onclick = function () {
       b.disabled = true; say('');
-      Promise.all([addId(sec), S.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']), ecdh(false)]).then(function (a) {
-        return Promise.all([S.exportKey('raw', a[1].publicKey), S.exportKey('raw', a[2].publicKey)]).then(function (p) {
-          var j = { id: a[0], sec: sec, sg: a[1].privateKey, dh: a[2].privateKey, pubs: b64u(p[0]), pube: b64u(p[1]), name: n.value, at: Date.now() };
+      Promise.all([addId(sec), ME ? null : S.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']), ecdh(false)]).then(function (a) {
+        return Promise.all([ME ? null : S.exportKey('raw', a[1].publicKey), S.exportKey('raw', a[2].publicKey)]).then(function (p) {
+          var j = { id: a[0], sec: sec, sg: ME ? ME.sg : a[1].privateKey, dh: a[2].privateKey, pubs: ME ? ME.pubs : b64u(p[0]), pube: b64u(p[1]), name: n.value, at: Date.now() };
           return seal(sec, j.pubs, j.pube).then(function (mac) { return put('join', j).then(function () { return call('join', { id: j.id, pubs: j.pubs, pube: j.pube, name: n.value, ua: uaName() + ', ' + screen.width + '×' + screen.height, mac: mac }, { sg: j.sg }); }); })
             .then(function () { history.replaceState(null, '', location.pathname); waitView(j); });
         });
@@ -322,10 +333,10 @@
     };
   }
   function waitView(j) {
-    var m = $('main'), n = el('div', 'big'), busy = false, t; m.textContent = '';
+    var m = $('main'), n = el('div', 'big'), busy = false, t; m.textContent = ''; history.replaceState(null, '', location.pathname);
     add(m, el('h2', '', 'Now on the panel that works'), el('p', '', 'It shows this browser with the same number. Press “Add this browser” there:'), n, el('p', 'm', 'Leave this page open, it goes on by itself.'));
     num4(j.pubs, j.pube).then(function (x) { n.textContent = x; });
-    function stop(text) { clearInterval(t); del('join').then(function () { history.replaceState(null, '', location.pathname); setup(); say(text, 'warn'); }); }
+    function stop(text) { clearInterval(t); del('join').then(function () { history.replaceState(null, '', location.pathname); return ME ? load() : setup(); }).then(function () { say(text, 'warn'); }); }
     function look() {
       if (busy) return; busy = true;
       call('joined', { id: j.id }, { sg: j.sg }).then(function (r) {
@@ -361,13 +372,15 @@
     var sec = /#add=/.test(location.hash) ? secOf(location.hash) : '', j = a[2];
     ME = a[0]; KEYS = a[1] || {};
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(function () {});
-    if (ME && sec) { history.replaceState(null, '', location.pathname); return load().then(function () { if (ME) say('This browser is already one of the owner’s. Open the code on the other device.'); }); }
-    if (ME) return load();
-    if (j && Date.now() - j.at < 1200000 && (!sec || sec === j.sec)) return waitView(j);
-    return sec ? joinView(sec) : setup();
+    var bare = ME && !Object.keys(ED).some(function (e) { return KEYS[e]; });
+    if (j && Date.now() - j.at < 1200000 && (!ME || bare) && (!sec || sec === j.sec)) return waitView(j);
+    if (j) del('join').catch(function () {});
+    if (sec && (!ME || bare)) return joinView(sec);
+    if (ME && sec) { history.replaceState(null, '', location.pathname); return load().then(function () { if (ME) say('This browser is already one of the owner’s and has a data key. Open the code on the other device.'); }); }
+    return ME ? load() : setup();
   }).catch(function (e) { say(e.message, 'warn'); });
   /* a new request shows by itself while the page is open */
-  setInterval(function () { if (ME && D && !document.hidden && TAB === 'req' && !(document.activeElement && /INPUT|TEXTAREA/.test(document.activeElement.tagName))) load().catch(function () {}); }, 20000);
+  setInterval(function () { if (ME && D && !document.hidden && TAB === 'req' && !document.querySelector('.ask') && !(document.activeElement && /INPUT|TEXTAREA/.test(document.activeElement.tagName))) load().catch(function () {}); }, 20000);
   setInterval(askOwner, 2500);
   document.addEventListener('visibilitychange', askOwner);
   window.addEventListener('hashchange', function () { if (/#add=/.test(location.hash)) location.reload(); });
