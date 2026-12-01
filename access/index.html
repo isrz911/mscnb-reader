@@ -4,14 +4,30 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="robots" content="noindex,nofollow">
+<meta name="theme-color" content="#000A3C">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="MSC Access">
+<link rel="apple-touch-icon" href="icon-180.png?v=918b8af9">
+<link rel="icon" href="icon-192.png?v=918b8af9">
+<script>
+/* As an app: on an iPhone the icon keeps the page address, so it can carry the code of a panel (#add=) into the app, which has
+   storage of its own; a manifest would replace the address. Elsewhere the manifest (the app shares the browser's storage). */
+(function () {
+  var u = navigator.userAgent;
+  if (/iPhone|iPad|iPod/.test(u) || (/Macintosh/.test(u) && (navigator.maxTouchPoints > 1 || (/Version\/\d+.*Safari/.test(u) && !/Chrome|Chromium|Edg|Firefox/.test(u))))) return;
+  var m = document.createElement('link'); m.rel = 'manifest'; m.href = 'panel.webmanifest'; document.head.appendChild(m);
+})();
+</script>
 <title>Owner panel</title>
 <!-- The owner's page (01.12.2026, functions/gate/[[path]].js): who asked for access, who has it, what was opened. It holds no
      secret: it works only in a browser that was set up as the owner's. Everything other people typed is shown as text only. -->
 <style>
   :root { --ink: #000A3C; --bg: #F4F2EE; --card: #fff; --mut: #5c6275; --line: #e4e0d7; --err: #b3261e; --ok: #1e7a3a; --warn: #8a5200; }
-  * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
-  header { background: var(--ink); color: #fff; padding: calc(12px + env(safe-area-inset-top)) 16px 0; }
+  * { box-sizing: border-box; } html { background: var(--ink); }
+  body { margin: 0; min-height: 100vh; background: var(--bg); color: var(--ink); font: 16px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { position: sticky; top: 0; z-index: 5; background: var(--ink); color: #fff; padding: calc(12px + env(safe-area-inset-top)) 16px 0; }
   header b { font-size: 18px; } header span { opacity: .75; font-size: 13px; margin-left: 8px; }
   nav { display: flex; gap: 18px; margin-top: 8px; } nav button { background: none; border: 0; border-bottom: 3px solid transparent; color: #fff; opacity: .7; font: inherit; font-size: 15px; padding: 8px 0; cursor: pointer; }
   nav button.on { opacity: 1; border-color: #C9A86A; }
@@ -25,9 +41,10 @@
   .dev { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 10px; display: flex; justify-content: space-between; gap: 10px; align-items: center; }
   .row { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 10px; padding: 7px 0; border-bottom: 1px solid var(--line); font-size: 14px; overflow-wrap: anywhere; }
   input, textarea { width: 100%; padding: 11px 12px; border: 1px solid #c9c5bb; border-radius: 8px; font: inherit; margin: 4px 0 10px; } label { display: block; font-size: 14px; color: var(--mut); }
+  ol.steps { margin: 6px 0 0; padding-left: 22px; } ol.steps li { margin: 4px 0; }
   .ask { background: #fff4d6; color: #4a3500; border-radius: 8px; padding: 12px 14px; margin-top: 10px; }
   .qr { display: block; width: min(340px, 100%); background: #fff; margin: 8px 0; } .qr path { fill: #000; } .big { font-size: 34px; font-weight: 700; letter-spacing: .1em; margin: 6px 0; font-variant-numeric: tabular-nums; }
-  #msg { position: sticky; top: 0; padding: 10px 16px; background: #fff4d6; color: #4a3500; } .hide { display: none !important; }
+  #msg { padding: 10px 16px; background: #fff4d6; color: #4a3500; } .hide { display: none !important; }
 </style>
 </head>
 <body>
@@ -267,7 +284,7 @@
     } else {
       var link = location.origin + '/access/#add=' + INV.sec;
       add(c, el('b', '', 'Open this on the other device'), qrSvg(link),
-        el('div', 'm', 'iPhone: the Camera app, tap the yellow label, it opens in Safari. For an icon on the Home Screen or another browser: copy the link and paste it there. One browser, until ' + two(new Date(INV.till).getHours()) + ':' + two(new Date(INV.till).getMinutes()) + '. Whoever has this link can ask to become an owner, you decide here: show it to nobody.'),
+        el('div', 'm', 'iPhone: the Camera app, tap the yellow label. It opens in Safari and shows how to make an app of it. Another browser: copy the link and open it there. One browser, until ' + two(new Date(INV.till).getHours()) + ':' + two(new Date(INV.till).getMinutes()) + '. Whoever has this link can ask to become an owner, you decide here: show it to nobody.'),
         add(el('div', 'b'), copyBtn(link), cancel));
     }
     m.appendChild(c);
@@ -318,9 +335,17 @@
   /* this browser becomes one more of the owner's, with the code of a panel that works */
   function joinView(sec) {
     var m = $('main'), n = el('input'), b = el('button', 'x p', 'Connect'); m.textContent = ''; n.value = uaName();
-    add(m, el('h2', '', ME ? 'This browser is one of the owner’s already, but has no data keys: get them from the other panel' : 'Make this browser one more owner’s panel'),
-      /iPhone|iPad/.test(uaName()) ? el('p', 'c', 'Stay in the place where you will use the panel. A window with “Done” or an X at the top (a scanner, a chat) keeps its data apart: tap the compass there first and connect in Safari. For an icon on the Home Screen: copy the link, open the icon and paste it there.') : null,
-      add(el('label', '', 'Name of this device'), n), add(el('div', 'b'), b, /iPhone|iPad/.test(uaName()) && !navigator.standalone ? copyBtn(location.origin + '/access/#add=' + sec) : null));
+    var tab = /iPhone|iPad/.test(uaName()) && !navigator.standalone, full = ME && Object.keys(ED).some(function (e) { return KEYS[e]; });
+    if (tab) {
+      var o = el('ol', 'steps'), c = el('div', 'c');
+      ['Tap ☰ next to the address, then Share. (A window with “Done” or an X at the top: tap the compass first.)', 'View More ⌄, then Add to Home Screen. Leave “Open as Web App” ON, tap Add.', 'Open the new icon MSC Access and tap Connect there.'].forEach(function (x) { o.appendChild(el('li', '', x)); });
+      add(m, el('h2', '', 'As an app on the Home Screen'), add(c, o)); history.replaceState(null, '', location.pathname + '#add=' + sec);
+    }
+    add(m, el('h2', '', tab ? (full ? 'Or here in Safari: it is one of the owner’s already' : ME ? 'Or here in Safari: it is one of the owner’s already, but has no data keys' : 'Or only here in Safari') : ME ? 'This browser is one of the owner’s already, but has no data keys: get them from the other panel' : 'Make this ' + (navigator.standalone ? 'app' : 'browser') + ' one more owner’s panel'));
+    if (full) { b.textContent = 'Open the panel here'; b.className = 'x'; b.onclick = function () { history.replaceState(null, '', location.pathname); load(); }; return add(m, add(el('div', 'b'), b)); }
+    if (tab) b.className = 'x';
+    var other = el('button', 'x', 'Another way'); other.onclick = function () { history.replaceState(null, '', location.pathname); setup(); };
+    add(m, add(el('label', '', 'Name of this device'), n), add(el('div', 'b'), b, tab ? copyBtn(location.origin + '/access/#add=' + sec) : null, ME ? null : other));
     b.onclick = function () {
       b.disabled = true; say('');
       Promise.all([addId(sec), ME ? null : S.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']), ecdh(false)]).then(function (a) {
@@ -375,7 +400,8 @@
     var bare = ME && !Object.keys(ED).some(function (e) { return KEYS[e]; });
     if (j && Date.now() - j.at < 1200000 && (!ME || bare) && (!sec || sec === j.sec)) return waitView(j);
     if (j) del('join').catch(function () {});
-    if (sec && (!ME || bare)) return joinView(sec);
+    if (sec && (!ME || bare || (/iPhone|iPad/.test(uaName()) && !navigator.standalone))) return joinView(sec);
+    if (ME && sec && navigator.standalone) { history.replaceState(null, '', location.pathname); return load(); }      // the icon's own address
     if (ME && sec) { history.replaceState(null, '', location.pathname); return load().then(function () { if (ME) say('This browser is already one of the owner’s and has a data key. Open the code on the other device.'); }); }
     return ME ? load() : setup();
   }).catch(function (e) { say(e.message, 'warn'); });

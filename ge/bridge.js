@@ -30,10 +30,10 @@
       for (var k in attrs) n.setAttribute(k, attrs[k]);
       h.appendChild(n);
     }
-    add('link', { rel: 'apple-touch-icon', href: 'icon-180.png?v=b541cab4' });
-    add('link', { rel: 'icon', href: 'icon-192.png?v=b541cab4' });
-    add('meta', { name: 'apple-mobile-web-app-title', content: 'CRM MSC' });
-    add('meta', { name: 'application-name', content: 'CRM MSC' });
+    add('link', { rel: 'apple-touch-icon', href: 'icon-180.png?v=29400084' });
+    add('link', { rel: 'icon', href: 'icon-192.png?v=29400084' });
+    add('meta', { name: 'apple-mobile-web-app-title', content: 'CRM GE' });
+    add('meta', { name: 'application-name', content: 'CRM GE' });
     if (!ios) add('link', { rel: 'manifest', href: 'reader.webmanifest' });
     /* r17: on an iPhone, in a Safari tab, the address of this page gets the access link (#k=...), so that an icon added
        from here works also as a Home Screen web app (which has storage of its own). Nothing goes to the network: the
