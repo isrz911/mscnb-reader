@@ -15,7 +15,7 @@
      POST /gate/<ed>/state  {did, n, log, need, sig}                -> {st: code|wait|ok|off|dup|unknown, n, t, exp, lease, wrap}
      GET  /gate/<ed>/data[/ph[/<pack>]]   X-Dev, X-Ticket           -> as functions/data
      POST /gate/admin/<op>  X-Adm, X-Time, X-Sig                    -> reg, list, allow, deny, off, block, unblock, expect, policy, log,
-                                                                       invite, invited, add, uninvite, join, joined, drop, push, pushtest, pin
+                                                                       invite, invited, add, uninvite, join, joined, drop, push, pushtest, pin, free
 
    "n" changes at every look: a copy of the whole browser profile on another computer soon presents an old "n" and both are
    stopped (dup) until the owner allows the device again. One lost answer is no reason (the n before is accepted once).
@@ -34,7 +34,8 @@ const HDR = { 'Cache-Control': 'no-store, private', 'X-Robots-Tag': 'noindex, no
 const TICKET = 15 * 60 * 1000, CODE_LIFE = 15 * 60 * 1000, HOUR = 3600000, INVITE = 10 * 60 * 1000;
 /* The mail domains that may ask: first from the setting GATE_DOMAINS ("a.com b.com"), then as saved on the owner's page. Per person at
    most two devices, one mobile (iPhone, iPad, Android) and one computer (Windows, Mac): a new one that is allowed closes the one
-   before of the same kind. */
+   before of the same kind. r41 (02.12.2026, the owner: "I am the administrator, I decide how many I have"): not for the owner's own
+   address (ADMIN_MAIL) and not for people the owner marks "any number of devices" (people.free). */
 const domainsOf = (s) => [...new Set(String(s || '').toLowerCase().split(/[\s,;]+/).map((x) => x.replace(/^@/, '')).filter((x) => /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(x)))].slice(0, 30);
 let DEF = { domains: [], lease: 30, one: true };
 const TE = new TextEncoder();
@@ -77,6 +78,8 @@ async function point(s, alg) {                                                 /
 /* names and texts that other people typed: no control characters, one line, a limit */
 const clean = (s, n) => String(s || '').replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069<>]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
 const mailOf = (s) => { const m = String(s || '').trim().toLowerCase(); return m.length <= 100 && /^[a-z0-9._%+'-]{1,64}@[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(m) ? m : ''; };
+const ownMail = (c) => String(c.env.ADMIN_MAIL || '').trim().toLowerCase();
+const freeOf = (c, p, mail) => (!!mail && mail === ownMail(c)) || !!(p && +p.free);
 const kindOf = (ua) => (/iPhone|iPad|Android/.test(ua) ? 'm' : 'c');
 /* the short number a person can read out: from the device's own keys, so another device never has it by choice */
 const numOf = (did) => String(parseInt(did.slice(0, 8), 16) % 10000).padStart(4, '0');
@@ -97,6 +100,8 @@ function schema(db) {
   ].map((s) => db.prepare(s))).then(async () => {                              // r38: phone and position, also in a database of before
     const have = (await db.prepare('PRAGMA table_info(devices)').all()).results.map((x) => x.name);
     for (const col of ['phone', 'job']) if (have.indexOf(col) < 0) await db.prepare('ALTER TABLE devices ADD COLUMN ' + col + ' TEXT').run().catch(() => {});
+    const hp = (await db.prepare('PRAGMA table_info(people)').all()).results.map((x) => x.name);   // r41: any number of devices
+    if (hp.indexOf('free') < 0) await db.prepare('ALTER TABLE people ADD COLUMN free INTEGER DEFAULT 0').run().catch(() => {});
   }).catch((e) => { ready = null; throw e; });
   return ready;
 }
@@ -386,7 +391,7 @@ async function admin(c, op, raw) {
     await log(c, 'badpin', { info: op + ', on ' + a.name }).run();
     return 'pin';
   };
-  if (op === 'off' || op === 'block' || op === 'drop' || op === 'policy' || op === 'pin') { const e = await pinBad(); if (e) return J({ st: e }, 403); }
+  if (op === 'off' || op === 'block' || op === 'drop' || op === 'policy' || op === 'pin' || op === 'free') { const e = await pinBad(); if (e) return J({ st: e }, 403); }
   if (op === 'pin') {
     if (!/^[0-9]{4,8}$/.test(String(b.next || ''))) return J({ st: 'bad' }, 400);
     const salt = rand(12);
@@ -400,7 +405,7 @@ async function admin(c, op, raw) {
       c.db.prepare('SELECT id, ed, mail, name, ua, kind, st, proof, pube, made, allowed, seen, looks, land, phone, job FROM devices ORDER BY made DESC LIMIT 500').all(),
       c.db.prepare("SELECT * FROM log WHERE ev NOT IN ('mailok', 'push') ORDER BY id DESC LIMIT ?").bind(Math.min(1000, +b.log || 200)).all(), policy(c.db),
       c.db.prepare("SELECT MAX(at) AS t FROM log WHERE ev = 'mailok'").first(), c.db.prepare("SELECT MAX(at) AS t, MIN(at) AS f FROM log WHERE ev = 'mailerr' AND at > COALESCE((SELECT MAX(at) FROM log WHERE ev = 'mailok'), 0)").first(), c.db.prepare('SELECT id, name, since FROM admins ORDER BY since').all()]);
-    return J({ st: 'ok', now: c.now, people: p.results, devices: d.results.map((x) => Object.assign(x, { num: numOf(x.id) })), log: l.results.map((x) => { delete x.ip; return x; }), policy: pol, admin: a.name, me: a.id, pin: !!pinRow, admins: adm.results, push: { key: (await vapid(c)).pub, mine: (await c.db.prepare('SELECT since, ok, bad, url FROM push WHERE adm = ?').bind(a.id).first()) || null }, mail: { set: !!(c.env.MAIL || c.env.MAIL_URL), ok: mo.t || 0, bad: me.t || 0, since: me.f || 0 } });
+    return J({ st: 'ok', now: c.now, own: ownMail(c), people: p.results.map((x) => Object.assign(x, { free: freeOf(c, x, x.mail) ? 1 : 0 })), devices: d.results.map((x) => Object.assign(x, { num: numOf(x.id) })), log: l.results.map((x) => { delete x.ip; return x; }), policy: pol, admin: a.name, me: a.id, pin: !!pinRow, admins: adm.results, push: { key: (await vapid(c)).pub, mine: (await c.db.prepare('SELECT since, ok, bad, url FROM push WHERE adm = ?').bind(a.id).first()) || null }, mail: { set: !!(c.env.MAIL || c.env.MAIL_URL), ok: mo.t || 0, bad: me.t || 0, since: me.f || 0 } });
   }
   if (op === 'allow') {
     const d = await dev(b.did);
@@ -410,7 +415,8 @@ async function admin(c, op, raw) {
     const list = [c.db.prepare("INSERT INTO people (mail, name, st, since, note) VALUES (?, ?, 'ok', ?, '') ON CONFLICT (mail) DO UPDATE SET st = 'ok', name = CASE WHEN people.name = '' THEN excluded.name ELSE people.name END").bind(d.mail, d.name, c.now),
       log(c, again ? 'allow-again' : 'allow', { ed: d.ed, did: d.id, mail: d.mail, info: d.name + ' / ' + numOf(d.id) })];
     const pol = await policy(c.db);
-    if (pol.one) {
+    const who = await c.db.prepare('SELECT free FROM people WHERE mail = ?').bind(d.mail).first();
+    if (pol.one && !freeOf(c, who, d.mail)) {
       const other = await c.db.prepare("SELECT id, ua FROM devices WHERE mail = ? AND ed = ? AND kind = ? AND id <> ? AND st IN ('ok', 'dup')").bind(d.mail, d.ed, d.kind, d.id).all();
       for (const o of other.results.slice(0, 10)) list.push(c.db.prepare("UPDATE devices SET st = 'off', tk = NULL, wrap = NULL WHERE id = ?").bind(o.id), log(c, 'off', { ed: d.ed, did: o.id, mail: d.mail, info: 'a new device was allowed, before: ' + o.ua }));
     }
@@ -422,6 +428,11 @@ async function admin(c, op, raw) {
     const d = await dev(b.did);
     if (!d) return J({ st: 'bad' }, 400);
     return done([c.db.prepare("UPDATE devices SET st = ?, tk = NULL, wrap = NULL WHERE id = ?").bind(op === 'deny' ? 'no' : 'off', d.id), log(c, op, { ed: d.ed, did: d.id, mail: d.mail, info: d.name })]);
+  }
+  if (op === 'free') {
+    const m = mailOf(b.mail);
+    if (!m || m === ownMail(c)) return J({ st: 'bad' }, 400);
+    return done([c.db.prepare('UPDATE people SET free = ? WHERE mail = ?').bind(b.on ? 1 : 0, m), log(c, 'free', { mail: m, info: b.on ? 'any number of devices' : 'one mobile and one computer' })]);
   }
   if (op === 'block' || op === 'unblock' || op === 'expect') {
     const m = mailOf(b.mail);

@@ -209,13 +209,15 @@
     return b;
   }
   var EV = { code: 'asked for a code', proved: 'mailbox proved', nomail: 'asks for access', allow: 'access given', 'allow-again': 'device confirmed again', deny: 'refused', off: 'device closed', block: 'person closed', unblock: 'person opened again', expect: 'expected',
-    refused: 'refused', badcode: 'wrong code', mailerr: 'the e-mail could not be sent', data: 'took new data', open: 'opened', 'open-off': 'opened without network', dup: 'DEVICE KEY IN TWO PLACES', policy: 'rules changed', 'admin-new': 'owner’s browser added', 'admin-refused': 'owner’s page: refused', 'admin-invite': 'code for one more owner’s browser', 'admin-off': 'owner’s browser removed', badpin: 'WRONG PIN', pin: 'PIN set or changed' };
+    refused: 'refused', badcode: 'wrong code', mailerr: 'the e-mail could not be sent', data: 'took new data', open: 'opened', 'open-off': 'opened without network', dup: 'DEVICE KEY IN TWO PLACES', policy: 'rules changed', 'admin-new': 'owner’s browser added', 'admin-refused': 'owner’s page: refused', 'admin-invite': 'code for one more owner’s browser', 'admin-off': 'owner’s browser removed', badpin: 'WRONG PIN', pin: 'PIN set or changed', free: 'device limit changed' };
   /* the phone typed in the form: a tap calls it; it does not prove who the person is */
   function tel(p) { var d = el('div', 'm'), a = el('a', '', p); a.href = 'tel:' + p.replace(/[^0-9+]/g, ''); a.style.color = 'inherit'; d.appendChild(a); return d; }
   function devRow(x, btns) {
     var l = el('div'); add(l, el('div', '', x.ua || 'device'), el('div', 'm', x.num + '  ·  ' + ED[x.ed] + '  ·  ' + (x.st === 'ok' ? 'last look ' + when(x.seen) + (x.land ? ', ' + x.land : '') : x.st === 'dup' ? 'on hold: key in two places' : x.st === 'off' ? 'closed' : x.st === 'no' ? 'refused' : x.st)));
     return add(el('div', 'dev'), l, add.apply(null, [el('div', 'b')].concat(btns)));
   }
+  /* r41: the owner's own address and people marked so keep every device they are allowed */
+  function freeOf(m) { return m === D.own || D.people.some(function (p) { return p.mail === m && +p.free; }); }
   function nameOf(m) { var p = D.people.filter(function (y) { return y.mail === m && y.name; })[0] || D.devices.filter(function (y) { return y.mail === m; })[0]; return p ? p.name : m; }
   var VIEW = {
     req: function (m) {
@@ -226,9 +228,9 @@
         var who = D.people.filter(function (p) { return p.mail === x.mail; })[0], other = D.devices.filter(function (y) { return y.mail === x.mail && y.ed === x.ed && y.kind === x.kind && y.id !== x.id && (y.st === 'ok' || y.st === 'dup'); })[0], has = D.devices.filter(function (y) { return y.mail === x.mail && y.ed === x.ed && y.kind !== x.kind && y.st === 'ok'; }).map(function (y) { return y.ua; }).join('; '), c = el('div', 'c'), l = el('div');
         add(l, el('b', '', x.name), x.job ? el('div', '', x.job) : null, el('div', 'm', x.mail), x.phone ? tel(x.phone) : null, el('div', 'm', x.ua + '  ·  ' + ED[x.ed] + (x.land ? '  ·  ' + x.land : '') + '  ·  ' + when(x.made)),
           el('div', x.proof ? 'ok' : 'warn', x.proof ? 'Mailbox proved by the code' : 'Ask ' + x.name + ' which number is on the screen: it must be ' + x.num + '. Call a number you know, not only the one typed here'),
-          who && who.st === 'expect' ? el('div', 'ok', 'You expect this person') : null, has ? el('div', 'm', 'Also has access on: ' + has) : null, other ? el('div', 'warn', (D.policy.one ? 'Has access on another ' + (x.kind === 'm' ? 'mobile device' : 'computer') + ', it will be closed: ' : 'Has access on another device: ') + other.ua + ', ' + other.num + ', last look ' + when(other.seen)) : null);
+          who && who.st === 'expect' ? el('div', 'ok', 'You expect this person') : null, has ? el('div', 'm', 'Also has access on: ' + has) : null, other ? el('div', 'warn', (D.policy.one && !freeOf(x.mail) ? 'Has access on another ' + (x.kind === 'm' ? 'mobile device' : 'computer') + ', it will be closed: ' : 'Has access on another device: ') + other.ua + ', ' + other.num + ', last look ' + when(other.seen)) : null);
         add(c, add(el('div', 'top'), l, el('div', 'num', x.num)), add(el('div', 'b'),
-          btn(other && D.policy.one ? 'Allow, close the other' : 'Allow', 'p', function () { return wrap(x.ed, x.id, x.pube).then(function (w) { return call('allow', w); }); }, x.proof ? '' : 'Did ' + x.name + ' tell you the number ' + x.num + '? Anybody can type somebody else’s e-mail, only the number shows who it is.'),
+          btn(other && D.policy.one && !freeOf(x.mail) ? 'Allow, close the other' : 'Allow', 'p', function () { return wrap(x.ed, x.id, x.pube).then(function (w) { return call('allow', w); }); }, x.proof ? '' : 'Did ' + x.name + ' tell you the number ' + x.num + '? Anybody can type somebody else’s e-mail, only the number shows who it is.'),
           btn('Refuse', 'd', function () { return call('deny', { did: x.id }); }, 'Refuse ' + x.name + '?')));
         m.appendChild(c);
       });
@@ -243,8 +245,11 @@
         var dv = D.devices.filter(function (x) { return x.mail === p.mail && ['ok', 'dup', 'off'].indexOf(x.st) >= 0; }), c = el('div', 'c');
         var last = dv.concat(D.devices.filter(function (x) { return x.mail === p.mail; })).filter(function (x) { return x.job || x.phone; })[0] || {};
         add(c, add(el('div', 'top'), add(el('div'), el('b', '', p.name || p.mail), last.job ? el('div', '', last.job) : null, el('div', 'm', p.mail), last.phone ? tel(last.phone) : null), el('div', p.st === 'ok' ? 'ok' : p.st === 'blocked' ? 'err' : 'm', p.st === 'ok' ? 'has access' : p.st === 'blocked' ? 'closed' : 'expected')));
+        if (D.policy.one) c.appendChild(el('div', p.free ? 'ok' : 'm', p.mail === D.own ? 'Any number of devices: your own address' : p.free ? 'Any number of devices' : 'One mobile device and one computer: a new one closes the one before'));
         dv.forEach(function (x) { c.appendChild(devRow(x, x.st === 'ok' ? [btn('Close', 'd', function (pin) { return call('off', { did: x.id, pin: pin }); }, 'Close this device of ' + p.name + '? Its data is removed at its next look.', true)] : [])); });
         add(c, add(el('div', 'b'), p.st === 'ok' || p.st === 'expect' ? btn('Close the person', 'd', function (pin) { return call('block', { mail: p.mail, pin: pin }); }, 'Close access of ' + (p.name || p.mail) + ' on all devices?', true) : btn('Open again', '', function () { return call('unblock', { mail: p.mail }); }),
+          D.policy.one && p.mail !== D.own && p.st !== 'blocked' ? (p.free ? btn('One mobile and one computer', '', function (pin) { return call('free', { mail: p.mail, on: false, pin: pin }); }, 'Limit ' + (p.name || p.mail) + ' to one mobile device and one computer again? The devices that have access now stay open; the next new one closes the one before.', true)
+            : btn('Any number of devices', '', function (pin) { return call('free', { mail: p.mail, on: true, pin: pin }); }, 'Let ' + (p.name || p.mail) + ' keep every device you allow? A new one will not close the one before.', true)) : null,
           (function () { var b = el('button', 'x', 'Log'); b.onclick = function () { PICK = p.mail; TAB = 'log'; draw(); }; return b; })()));
         m.appendChild(c);
       });
@@ -277,7 +282,7 @@
         m.appendChild(c);
       })();
       var dom = el('textarea'); dom.rows = 4; dom.value = D.policy.domains.join('\n'); var days = el('input'); days.type = 'number'; days.min = 1; days.max = 365; days.value = D.policy.lease;
-      var one = el('input'), oneL = el('label'); one.type = 'checkbox'; one.checked = D.policy.one !== false; one.style.cssText = 'width:auto;margin:0 8px 0 0'; add(oneL, one); oneL.appendChild(document.createTextNode('Per person one mobile device (iPhone, iPad, Android) and one computer (Windows, Mac): a new one closes the one before of the same kind')); oneL.style.marginBottom = '12px';
+      var one = el('input'), oneL = el('label'); one.type = 'checkbox'; one.checked = D.policy.one !== false; one.style.cssText = 'width:auto;margin:0 8px 0 0'; add(oneL, one); oneL.appendChild(document.createTextNode('Per person one mobile device (iPhone, iPad, Android) and one computer (Windows, Mac): a new one closes the one before of the same kind. Not for your own address, nor for people you give “Any number of devices” in People')); oneL.style.marginBottom = '12px';
       add(m, el('h2', '', 'Who may ask'), add(el('label', '', 'Mail domains, one per line'), dom), add(el('label', '', 'Days a device may stay without a look at the server'), days), oneL,
         btn('Save', 'p', function (pin) { return call('policy', { domains: dom.value.split(/[\s,;]+/), lease: +days.value, one: one.checked, pin: pin }); }, 'Change the rules?', true));
       m.appendChild(el('h2', '', 'Data keys on this page'));
