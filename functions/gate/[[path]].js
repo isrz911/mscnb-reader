@@ -291,12 +291,28 @@ async function data(c, rest) {
     const h = headers({ ETag: etag, 'X-Batch': meta.batch || '', 'X-LM': meta.lm || '', 'X-Size': String(meta.size || 0), 'Last-Modified': meta.at ? new Date(meta.at).toUTCString() : '' });
     if (inm && inm === etag) return new Response(null, { status: 304, headers: h });
     if (request.method === 'HEAD') return new Response(null, { status: 200, headers: h });
-    const body = await env.DATA.get(c.ed + ':' + meta.etag, { type: 'stream' });
+    /* 05.12.2026: a .dat above 16 MiB is kept in parts <ed>:<etag>:<i> (meta.parts), as in functions/data: joined here into
+       one file. Until this fix the readers behind the gate found no file from 09:58 on and said "No connection". */
+    const n = Math.max(1, Math.floor(+meta.parts || 1));
+    const body = await env.DATA.get(c.ed + ':' + meta.etag + (n > 1 ? ':0' : ''), { type: 'stream' });
     if (!body) return nothing();
     await log(c, 'data', { did, mail: d.mail, info: meta.lm }).run();
     h.set('Content-Type', 'application/octet-stream');
     if (meta.size) h.set('Content-Length', String(meta.size));
-    return new Response(body, { status: 200, headers: h });
+    if (n === 1) return new Response(body, { status: 200, headers: h });
+    const { readable, writable } = new TransformStream();
+    c.waitUntil((async () => {
+      try {
+        await body.pipeTo(writable, { preventClose: true });
+        for (let i = 1; i < n; i++) {
+          const s = await env.DATA.get(c.ed + ':' + meta.etag + ':' + i, { type: 'stream' });
+          if (!s) throw new Error('part missing');
+          await s.pipeTo(writable, { preventClose: true });
+        }
+        await writable.close();
+      } catch (e) { await writable.abort(e); }
+    })());
+    return new Response(readable, { status: 200, headers: h });
   }
   if (rest[0] !== 'ph' || rest.length > 2) return nothing();
   const idx = await env.DATA.get(c.ed + ':phidx', { type: 'json' });
