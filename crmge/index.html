@@ -15,6 +15,10 @@
    manifest link as soon as it sees it) never gets it. */
 (function () {
   var ua = navigator.userAgent, gate = '';             // r31: behind the gate the address has no key, so every browser gets the manifest
+  /* r42: Android behind the gate gets no manifest. With one, Chrome's Install makes a real app package (WebAPK), which
+     company-managed phones block ("not allowed by your administrator") or remove (27.11). Without it, Add to Home screen
+     makes a plain shortcut to this page: nothing is installed; access, data and offline are the same (they live in Chrome). */
+  if (gate && /Android/.test(ua)) return;
   if (!gate && /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) return;
   if (!gate && /Macintosh/.test(ua) && /Version\/\d+.*Safari/.test(ua) && !/Chrome|Chromium|Edg|Firefox/.test(ua)) return;   // r26: "Add to Dock" of Safari on a Mac, too
   var m = document.createElement('link'); m.rel = 'manifest'; m.href = 'reader.webmanifest';
@@ -144,7 +148,7 @@
   </div>
 
   <div class="card hide" id="c-install"><h2 id="t-inst-h"></h2><p class="mut" id="t-inst"></p>
-    <button class="btn main hide" id="b-inst"></button><button class="btn hide" id="b-how"></button></div>
+    <button class="btn main hide" id="b-inst"></button><button class="btn hide" id="b-how"></button><button class="btn hide" id="b-idone"></button></div>
 
   <div class="foot hide" id="c-forget"><button id="b-forget"></button></div>
 </main>
@@ -170,10 +174,14 @@
     ago0: 'aggiornati meno di un’ora fa', agoH: 'aggiornati {n} h fa', agoD: 'aggiornati {n} giorni fa',
     upd: 'Aggiorna i dati', get: 'Scarica il nuovo file dati', file: 'Carica il file scaricato',
     hint: 'Nuovi dati ogni 2 ore nei giorni lavorativi. Il passo 1 apre il file su OneDrive MSC: se richiesto, accedi con il tuo account aziendale; il file va in Download (dopo l’accesso la pagina può restare bianca: il file si sta scaricando, freccia blu nella barra degli indirizzi). Poi torna qui e al passo 2 scegli il file .dat più recente.',
-    check: 'Cerca nuovi dati', instH: 'Usala come un’app',
+    check: 'Cerca nuovi dati', instH: 'Metti la sua icona sullo schermo',
     inst: 'iPhone: Safari → ☰ accanto all’indirizzo → Condividi → Aggiungi alla schermata Home → disattiva “Apri come app web” → Aggiungi. Android e computer: menu del browser → Installa app / Aggiungi a schermata Home. I dati restano disponibili anche senza rete.',
     instIos: 'Metti {s} nella schermata Home: pochi tocchi, una volta sola. Poi si apre dall’icona, anche senza rete.',
-    instAnd: 'Installa {s} come app: icona nella schermata Home, funziona anche senza rete.', instBtn: 'Installa {s}',
+    instAnd: 'Installa {s} come app: icona nella schermata Home, funziona anche senza rete.', instBtn: 'Aggiungi l’icona {s}',
+    instSc: 'Menu di Chrome ⋮ → Aggiungi a schermata Home → Aggiungi. È un collegamento a questa pagina: non si installa nulla, i telefoni aziendali lo permettono. Poi apri {s} dalla sua icona, anche senza rete.',
+    instPc: 'Edge: menu ⋯ in alto a destra → App → Installa CRM MSC GE. Chrome: menu ⋮ → Trasmetti, salva e condividi → Installa pagina come app. Crea solo un’icona per questa pagina: in Windows non si installa nulla, non servono diritti.',
+    instPcB: 'Metti l’icona di {s} su questo computer: si apre in una finestra sua, anche senza rete. In Windows non si installa nulla, non servono diritti. Il browser lo chiama “Installa”: in Edge premi il pulsante chiaro.',
+    iconDone: 'Ho già l’icona',
     installed: 'Installata. Apri {s} dalla sua icona.', how: 'Mostrami come',
     hsT: 'Metti {s} nella schermata Home', hsS: 'Pochi tocchi, una volta sola. Poi aprila dall’icona.',
     hsNew: ['Tocca <b>☰</b> accanto all’indirizzo', 'Tocca <b>Condividi</b>', 'Tocca la freccia <b>⌄</b>, poi <b>Aggiungi alla schermata Home</b>',
@@ -206,10 +214,14 @@
     ago0: 'updated less than an hour ago', agoH: 'updated {n} h ago', agoD: 'updated {n} days ago',
     upd: 'Update the data', get: 'Download the new data file', file: 'Load the downloaded file',
     hint: 'New data every 2 hours on working days. Step 1 opens the file in MSC OneDrive: if asked, sign in with your company account; the file goes to Downloads (after signing in the page may stay white: the file is downloading, blue arrow in the address bar). Then come back here and in step 2 choose the newest .dat file.',
-    check: 'Check for new data', instH: 'Use it like an app',
+    check: 'Check for new data', instH: 'Put its icon on your screen',
     inst: 'iPhone: Safari → ☰ next to the address → Share → Add to Home Screen → turn off “Open as Web App” → Add. Android and computer: browser menu → Install app / Add to Home screen. The data stays available without network.',
     instIos: 'Put {s} on the Home Screen: a few taps, once. Then it opens from the icon, also without network.',
-    instAnd: 'Install {s} as an app: icon on the Home screen, works without network.', instBtn: 'Install {s}',
+    instAnd: 'Install {s} as an app: icon on the Home screen, works without network.', instBtn: 'Add the {s} icon',
+    instSc: 'Chrome menu ⋮ → Add to Home screen → Add. It is a shortcut to this page: nothing is installed, company phones allow it. Then open {s} from its icon, also without network.',
+    instPc: 'Edge: menu ⋯ at the top right → Apps → Install CRM MSC GE. Chrome: menu ⋮ → Cast, save and share → Install page as app. It only makes an icon for this page: nothing is installed in Windows, no admin rights.',
+    instPcB: 'Put the {s} icon on this computer: it opens in its own window, also without network. Nothing is installed in Windows, no admin rights. The browser calls it “Install”: in Edge press the light button.',
+    iconDone: 'I have the icon',
     installed: 'Installed. Open {s} from its icon.', how: 'Show me how',
     hsT: 'Put {s} on your Home Screen', hsS: 'A few taps, once. Then open it from the icon.',
     hsNew: ['Tap <b>☰</b> next to the address', 'Tap <b>Share</b>', 'Tap <b>View More ⌄</b>, then <b>Add to Home Screen</b>',
@@ -272,7 +284,7 @@
   function fill(s, o) { return s.replace(/\{(\w+)\}/g, function (_, k) { return o[k]; }); }
 
   ['sub:h-sub', 'setup:t-setup', 'save:b-save', 'open:b-open', 'upd:t-upd', 'get:t-get', 'file:t-file', 'hint:t-hint',
-   'check:b-check', 'instH:t-inst-h', 'inst:t-inst', 'how:b-how', 'forget:b-forget', 'iosApp:t-ios'].forEach(function (p) {
+   'check:b-check', 'instH:t-inst-h', 'inst:t-inst', 'how:b-how', 'iconDone:b-idone', 'forget:b-forget', 'iosApp:t-ios'].forEach(function (p) {
     var a = p.split(':'); $(a[1]).textContent = T[a[0]];
   });
   if (IT) document.documentElement.lang = 'it';
@@ -315,9 +327,17 @@
     });
   }
 
+  /* r42: "I have the icon" puts the card away on this device (a shortcut opens in a browser tab, which cannot tell) */
+  var ICONDONE = 'msc-reader:' + MSCR.SCOPE + ':icon';
+  function iconDone(v) {
+    try { if (v === undefined) return localStorage.getItem(ICONDONE) === '1'; localStorage.setItem(ICONDONE, '1'); } catch (e) { return false; }
+  }
+  var ANDROID = /Android/.test(UA);
   function instUI() {
-    show('b-inst', !!bip); show('b-how', IOS && !bip);
-    $('t-inst').textContent = fill(bip ? T.instAnd : IOS ? T.instIos : '' ? T.inst.replace(/ → (disattiva|turn off) “[^”]+”/, '') : T.inst, { s: SHORT });   // behind the gate the icon is a web app
+    show('b-inst', !!bip); show('b-how', IOS && !bip); show('b-idone', !bip);
+    /* r42: words of an icon, not of a program (IT departments block "apps"): Android behind the gate = a shortcut,
+       computers = the browser's own menu when it made no offer (none yet, or after "Not now") */
+    $('t-inst').textContent = fill(bip ? (ANDROID ? T.instAnd : T.instPcB) : IOS ? T.instIos : '' ? (ANDROID ? T.instSc : T.instPc) : T.inst, { s: SHORT });
     $('c-install').classList.toggle('attn', !!bip);
   }
 
@@ -364,7 +384,7 @@
     if (GATE && cfg) show('c-gate', false);
     show('c-setup', !cfg && !GATE); show('c-data', !!cfg); show('c-upd', !!cfg); show('c-forget', !!cfg);
     ['b-get', 'b-file', 't-hint'].forEach(function (x) { show(x, !GATE); });      // with the gate the data only comes by itself
-    show('c-install', !!cfg && !STANDALONE);
+    show('c-install', !!cfg && !STANDALONE && !iconDone());
     instUI();
     if (!cfg) return;
     if (cfg.n) { $('h-name').textContent = cfg.n; document.title = cfg.n; }
@@ -546,6 +566,7 @@
     p.userChoice.then(instUI, instUI);
   };
   $('b-how').onclick = hintOpen;
+  $('b-idone').onclick = function () { iconDone(true); show('c-install', false); };
   $('hs-pic').onclick = hintPics;
   $('hs-close').onclick = function () { show('hs', false); if (hsFirst) gTab = true; else later(true); };
   $('hs').onclick = function (e) { if (e.target === $('hs')) show('hs', false); };
