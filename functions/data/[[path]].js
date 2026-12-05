@@ -5,6 +5,9 @@
 
      <ed>:meta     JSON {etag, size, batch, lm, at, th}      written last by upload_data.py (Parallels)
      <ed>:<etag>   the .dat bytes                            the old one is deleted after the new meta is written
+     <ed>:<etag>:<i>   05.12.2026: part i of a .dat bigger than 16 MiB, meta.parts = their number (a KV value holds at most
+                   25 MiB; the CRM file reached 24.4 MB with HULL PRODUCTION): given here as ONE file, the reader sees no
+                   difference (same ETag, size, headers)
 
    Only a reader that has the access link gets anything: it sends X-Reader-Token = base64url(HMAC-SHA256(key,
    "mscnb-data-v1")); here only its SHA-256 is kept (th). Without it the answer is 404, as if nothing were here.
@@ -65,17 +68,36 @@ export async function onRequest(context) {
     'X-Batch': meta.batch || '',
     'X-LM': meta.lm || '',
     'X-Size': String(meta.size || 0),
+    'X-Parts': meta.parts > 1 ? String(meta.parts) : '',            // 05.12.2026: given from parts (for checks only)
     'Last-Modified': meta.at ? new Date(meta.at).toUTCString() : '',
   });
   const inm = (request.headers.get('If-None-Match') || '').replace(/^W\//, '');
   if (inm && inm === etag) return new Response(null, { status: 304, headers: h });
   if (request.method === 'HEAD') return new Response(null, { status: 200, headers: h });
 
-  const body = await env.DATA.get(ed + ':' + meta.etag, { type: 'stream' });
+  const n = Math.max(1, Math.floor(+meta.parts || 1));
+  const body = await env.DATA.get(ed + ':' + meta.etag + (n > 1 ? ':0' : ''), { type: 'stream' });
   if (!body) return nothing();
   h.set('Content-Type', 'application/octet-stream');
   if (meta.size) h.set('Content-Length', String(meta.size));
-  return new Response(body, { status: 200, headers: h });
+  if (n === 1) return new Response(body, { status: 200, headers: h });
+  /* the parts one after another, as the photo packs: a missing part breaks the download off, and the reader, which checks
+     the HMAC of the whole file, keeps the data it has */
+  const { readable, writable } = new TransformStream();
+  context.waitUntil((async () => {
+    try {
+      await body.pipeTo(writable, { preventClose: true });
+      for (let i = 1; i < n; i++) {
+        const s = await env.DATA.get(ed + ':' + meta.etag + ':' + i, { type: 'stream' });
+        if (!s) throw new Error('part missing');
+        await s.pipeTo(writable, { preventClose: true });
+      }
+      await writable.close();
+    } catch (e) {
+      await writable.abort(e);
+    }
+  })());
+  return new Response(readable, { status: 200, headers: h });
 }
 
 /* r37 (01.12.2026, weak connections): ?from=<byte> gives the rest of a pack, so that a device goes on where its connection broke
