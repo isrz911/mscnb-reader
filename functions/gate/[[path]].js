@@ -79,6 +79,19 @@ async function point(s, alg) {                                                 /
 const clean = (s, n) => String(s || '').replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069<>]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
 const mailOf = (s) => { const m = String(s || '').trim().toLowerCase(); return m.length <= 100 && /^[a-z0-9._%+'-]{1,64}@[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(m) ? m : ''; };
 const ownMail = (c) => String(c.env.ADMIN_MAIL || '').trim().toLowerCase();
+/* r44 (10.12.2026): the owner's own addresses, left out of Usage, Stats and Person and shown under "Mine" in the log:
+   ADMIN_MAIL, an address asked for under the same full name as on his own devices, and a mistyped copy of his address
+   (the same letters with one doubled). The panel shows the list, so a wrong one is seen at once. */
+async function ownSet(c) {
+  const own = ownMail(c);
+  if (!own) return [];
+  const r = (await c.db.prepare('SELECT DISTINCT lower(trim(mail)) AS mail, lower(trim(name)) AS name FROM devices').all()).results;
+  const names = new Set(r.filter((x) => x.mail === own && /\s/.test(x.name || '')).map((x) => x.name));
+  const flat = (m) => String(m).split('@')[0].replace(/[^a-z]/g, '').replace(/(.)\1+/g, '$1');
+  const out = new Set([own]);
+  for (const x of r) if (x.mail && (names.has(x.name) || flat(x.mail) === flat(own))) out.add(x.mail);
+  return [...out].slice(0, 40);
+}
 const freeOf = (c, p, mail) => (!!mail && mail === ownMail(c)) || !!(p && +p.free);
 const kindOf = (ua) => (/iPhone|iPad|Android/.test(ua) ? 'm' : 'c');
 /* the short number a person can read out: from the device's own keys, so another device never has it by choice */
@@ -497,9 +510,24 @@ async function admin(c, op, raw) {
     const p = { domains: domainsOf((Array.isArray(b.domains) ? b.domains : []).join(' ')), lease: Math.max(1, Math.min(365, Math.round(+b.lease || 30))), one: b.one !== false };
     return done([c.db.prepare("INSERT OR REPLACE INTO policy (k, v) VALUES ('main', ?)").bind(JSON.stringify(p)), log(c, 'policy', { info: p.domains.join(' ') + ', ' + p.lease + ' d, ' + (p.one ? 'one mobile and one computer' : 'several devices') })]);
   }
+  /* r44: the whole log, page by page back to the very first entry (nothing is ever deleted); who: others, mine, system, all */
   if (op === 'log') {
-    const r = await c.db.prepare('SELECT * FROM log WHERE (? = \'\' OR mail = ?) AND id < ? ORDER BY id DESC LIMIT 500').bind(b.mail || '', b.mail || '', +b.before || 1e15).all();
-    return J({ st: 'ok', log: r.results.map((x) => { delete x.ip; return x; }) });
+    const own = await ownSet(c), q = own.map(() => '?').join(', ') || "''", who = ['others', 'mine', 'system'].indexOf(b.who) >= 0 ? b.who : 'all';
+    const cond = who === 'mine' ? `mail IN (${q})` : who === 'system' ? "(mail IS NULL OR mail = '')" : who === 'others' ? `mail <> '' AND mail NOT IN (${q})` : '1 = 1';
+    const args = who === 'mine' || who === 'others' ? own : [], n = Math.max(20, Math.min(500, Math.round(+b.n || 500))), mail = String(b.mail || '');
+    const [r, k] = await Promise.all([
+      c.db.prepare(`SELECT * FROM log WHERE ${cond} AND (? = '' OR mail = ?) AND id < ? ORDER BY id DESC LIMIT ?`).bind(...args, mail, mail, +b.before || 1e15, n).all(),
+      c.db.prepare(`SELECT COUNT(*) AS a, SUM(CASE WHEN mail IN (${q}) THEN 1 ELSE 0 END) AS mine, SUM(CASE WHEN mail IS NULL OR mail = '' THEN 1 ELSE 0 END) AS sys, MIN(at) AS since FROM log WHERE (? = '' OR mail = ?)`).bind(...own, mail, mail).first()]);
+    const a = +k.a || 0, mine = +k.mine || 0, sys = +k.sys || 0;
+    return J({ st: 'ok', log: r.results.map((x) => { delete x.ip; return x; }), more: r.results.length >= n, own, n: { all: a, mine, system: sys, others: a - mine - sys }, since: k.since || 0 });
+  }
+  /* r44: Usage, Stats, Person on the panel: every open and every data download of the other people, since the first entry */
+  if (op === 'usage') {
+    const own = await ownSet(c), q = own.map(() => '?').join(', ') || "''";
+    const [r, k] = await Promise.all([
+      c.db.prepare(`SELECT id, at, ed, did, mail, ev, info FROM log WHERE ev IN ('open', 'open-off', 'data') AND mail <> '' AND mail NOT IN (${q}) ORDER BY id LIMIT 200000`).bind(...own).all(),
+      c.db.prepare('SELECT COUNT(*) AS n, MIN(at) AS since FROM log').first()]);
+    return J({ st: 'ok', now: c.now, own, log: { n: +k.n || 0, since: k.since || 0 }, rows: r.results.map((x) => [x.id, x.at, x.ed, x.did, String(x.mail || '').toLowerCase(), x.ev, x.info || '']) });
   }
   return nothing();
 }

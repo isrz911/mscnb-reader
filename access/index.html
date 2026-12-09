@@ -46,16 +46,22 @@
   .ask { background: #fff4d6; color: #4a3500; border-radius: 8px; padding: 12px 14px; margin-top: 10px; }
   .qr { display: block; width: min(340px, 100%); background: #fff; margin: 8px 0; } .qr path { fill: #000; } .big { font-size: 34px; font-weight: 700; letter-spacing: .1em; margin: 6px 0; font-variant-numeric: tabular-nums; }
   #msg { padding: 10px 16px; background: #fff4d6; color: #4a3500; } .hide { display: none !important; }
+  /* r44: Log filters and paging; Usage, Stats and Person come from stats.js */
+  .lseg { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 10px; } .lseg button { border: 1px solid var(--line); background: var(--card); color: var(--ink); border-radius: 18px; padding: 8px 13px; font: inherit; font-size: 14px; cursor: pointer; min-height: 40px; }
+  .lseg button.on { background: var(--ink); color: #fff; border-color: var(--ink); } .lseg span { opacity: .65; margin-left: 3px; font-variant-numeric: tabular-nums; }
+  .lnote { background: #fff4d6; color: #4a3500; border-radius: 8px; padding: 10px 12px; font-size: 14px; margin: 0 0 10px; overflow-wrap: anywhere; }
 </style>
 </head>
 <body>
 <header><b>Owner panel</b><span id="who"></span><nav id="nav"></nav></header>
 <div id="msg" class="hide" role="status"></div>
 <main id="main"></main>
+<script src="stats.js?v=bb8f20e7"></script>
 <script>
 (function () {
   'use strict';
   var S = crypto.subtle, TE = new TextEncoder(), $ = function (id) { return document.getElementById(id); };
+  var LG = { who: 'others', key: '', rows: null, more: false, n: null, own: [], since: 0, at: 0, busy: false };
   var ME = null, D = null, TAB = 'req', KEYS = {}, PICK = '', INV = null, PBUSY = false, STEPS = false, ED = { crmge: 'CRM MSC GE', deckmap: 'MSC Deck Map' };
   function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; }
   function add(p) { for (var i = 1; i < arguments.length; i++) if (arguments[i]) p.appendChild(arguments[i]); return p; }
@@ -250,18 +256,38 @@
         add(c, add(el('div', 'b'), p.st === 'ok' || p.st === 'expect' ? btn('Close the person', 'd', function (pin) { return call('block', { mail: p.mail, pin: pin }); }, 'Close access of ' + (p.name || p.mail) + ' on all devices?', true) : btn('Open again', '', function () { return call('unblock', { mail: p.mail }); }),
           D.policy.one && p.mail !== D.own && p.st !== 'blocked' ? (p.free ? btn('One mobile and one computer', '', function (pin) { return call('free', { mail: p.mail, on: false, pin: pin }); }, 'Limit ' + (p.name || p.mail) + ' to one mobile device and one computer again? The devices that have access now stay open; the next new one closes the one before.', true)
             : btn('Any number of devices', '', function (pin) { return call('free', { mail: p.mail, on: true, pin: pin }); }, 'Let ' + (p.name || p.mail) + ' keep every device you allow? A new one will not close the one before.', true)) : null,
-          (function () { var b = el('button', 'x', 'Log'); b.onclick = function () { PICK = p.mail; TAB = 'log'; draw(); }; return b; })()));
+          (function () { var b = el('button', 'x', 'Log'); b.onclick = function () { PICK = p.mail; TAB = 'log'; draw(); }; return b; })(),
+          p.mail !== D.own && window.MSCSTATS ? (function () { var b = el('button', 'x', 'Use of the app'); b.onclick = function () { MSCSTATS.open(p.mail); TAB = 'pr'; draw(); scrollTo(0, 0); }; return b; })() : null));
         m.appendChild(c);
       });
       if (!D.people.length) m.appendChild(el('p', 'm', 'Nobody has access yet.'));
     },
     log: function (m) {
-      if (PICK) { var b = el('button', 'x', 'Show everybody'); b.onclick = function () { PICK = ''; draw(); }; add(m, el('p', 'm', PICK), b); }
-      D.log.filter(function (x) { return !PICK || x.mail === PICK; }).forEach(function (x) {
-        var t = el('div'); add(t, el('div', /dup|refused|badcode|badpin|mailerr/.test(x.ev) ? 'err' : '', (x.mail ? (PICK ? '' : nameOf(x.mail) + ': ') : '') + (EV[x.ev] || x.ev)), x.info ? el('div', 'm', x.info) : null);
+      var key = PICK ? 'p:' + PICK : LG.who;
+      if (LG.key !== key || !LG.rows) { if (!LG.busy) logLoad(false); m.appendChild(el('p', 'm', 'Loading the log…')); return; }
+      if (!LG.busy && Date.now() - LG.at > 30000 && LG.rows.length <= 200) logLoad(false);
+      if (PICK) { var b = el('button', 'x', 'Show everybody'); b.onclick = function () { PICK = ''; draw(); }; add(m, add(el('div', 'b'), b), el('p', 'm', nameOf(PICK) + ', ' + PICK)); }
+      else {
+        var sg = el('div', 'lseg');
+        [['others', 'Others'], ['mine', 'Mine'], ['system', 'System'], ['all', 'All']].forEach(function (f) {
+          var b = el('button', LG.who === f[0] ? 'on' : '', f[1]); if (LG.n) b.appendChild(el('span', '', String(LG.n[f[0]])));
+          b.onclick = function () { LG.who = f[0]; draw(); }; sg.appendChild(b);
+        });
+        m.appendChild(sg);
+      }
+      m.appendChild(el('div', 'lnote', 'Nothing is deleted: all ' + (LG.n ? LG.n.all : '') + ' entries since ' + (LG.since ? when(LG.since) : 'the start') + ' are kept, newest first, 200 at a time back to the very first one.' +
+        (PICK ? '' : LG.who === 'mine' ? ' Mine = your own addresses: ' + LG.own.join(', ') + '.' : LG.who === 'system' ? ' System = entries with no person: panel, PIN, notifications, refused tries.' : LG.who === 'others' ? ' Your own addresses are left out (filter Mine).' : '')));
+      LG.rows.forEach(function (x) {
+        /* r43: an open carries "app" or "tab" at the end of its text (installed app or browser tab) */
+        var how = /^open/.test(x.ev) && /(?:^| )(app|tab)$/.exec(x.info || ''), info = how ? x.info.slice(0, how.index) : x.info;
+        var t = el('div'); add(t, el('div', /dup|refused|badcode|badpin|mailerr/.test(x.ev) ? 'err' : '', (x.mail ? (PICK ? '' : nameOf(x.mail) + ': ') : '') + (EV[x.ev] || x.ev) + (how ? (how[1] === 'app' ? ', in the app' : ', in a browser tab') : '')), info ? el('div', 'm', info) : null);
         m.appendChild(add(el('div', 'row'), el('div', 'm', when(x.at)), t));
       });
+      if (!LG.rows.length) m.appendChild(el('p', 'm', 'No entry.'));
+      if (LG.more) { var o = el('button', 'x', 'Show older entries'); o.onclick = function () { o.disabled = true; logLoad(true); }; add(m, add(el('div', 'b'), o)); }
+      else if (LG.rows.length) m.appendChild(el('p', 'm', 'This is the very first entry.'));
     },
+    use: function (m) { stats(m); }, st: function (m) { stats(m); }, pr: function (m) { stats(m); },
     set: function (m) {
       pushUi(m, false);
       owners(m);
@@ -385,11 +411,27 @@
       return Promise.all([seal(v.sec, r.pubs, r.pube), num4(r.pubs, r.pube)]).then(function (a) { v.good = a[0] === r.mac; v.num = a[1]; v.rec = r; v.state = 'ask'; TAB = 'set'; draw(); });
     }).catch(function () {});
   }
+  /* r44: the log comes page by page from the server (op log), 200 at a time, filtered: others, mine, system, all, or one person */
+  function logLoad(more) {
+    var key = PICK ? 'p:' + PICK : LG.who, o = { who: PICK ? 'all' : LG.who, mail: PICK || '', n: 200 };
+    if (more && LG.key === key && LG.rows && LG.rows.length) o.before = LG.rows[LG.rows.length - 1].id;
+    LG.busy = true;
+    return call('log', o).then(function (r) {
+      if (!o.before) LG.rows = [];
+      LG.rows = LG.rows.concat(r.log); LG.more = r.more; LG.n = r.n; LG.own = r.own || []; LG.since = r.since; LG.key = key; LG.at = Date.now();
+    }).then(function () { LG.busy = false; if (TAB === 'log' && !document.querySelector('.ask')) draw(); }, function (e) { LG.busy = false; LG.at = Date.now(); say(e.message, 'warn'); });
+  }
+  function stats(m) {
+    if (!window.MSCSTATS) { m.appendChild(el('p', 'm', 'This part of the panel did not load: reload the page.')); return; }
+    MSCSTATS.view(TAB, m, { call: call, D: D, ED: ED, tab: function () { return TAB; }, redraw: function () { if (!document.querySelector('.ask')) draw(); },
+      go: function (t) { TAB = t; draw(); scrollTo(0, 0); }, log: function (mail) { PICK = mail; TAB = 'log'; draw(); scrollTo(0, 0); } });
+  }
   function draw() {
     var m = $('main'), w = D.devices.filter(function (x) { return x.st === 'wait' || x.st === 'dup'; }).length, n = $('nav');
     m.textContent = ''; n.textContent = ''; $('who').textContent = D.admin;
     try { if (navigator.setAppBadge) (w ? navigator.setAppBadge(w) : navigator.clearAppBadge()).catch(function () {}); } catch (e) {}
-    [['req', 'Requests' + (w ? ' (' + w + ')' : '')], ['ppl', 'People'], ['log', 'Log'], ['set', 'Settings']].forEach(function (t) { var b = el('button', TAB === t[0] ? 'on' : '', t[1]); b.onclick = function () { TAB = t[0]; PICK = ''; say(''); draw(); load().catch(function () {}); }; n.appendChild(b); });
+    [['req', 'Requests' + (w ? ' (' + w + ')' : '')], ['ppl', 'People'], ['use', 'Usage'], ['st', 'Stats'], ['pr', 'Person'], ['log', 'Log'], ['set', 'Settings']].filter(function (t) { return window.MSCSTATS || !/^(use|st|pr)$/.test(t[0]); }).forEach(function (t) { var b = el('button', TAB === t[0] ? 'on' : '', t[1]); b.onclick = function () { if (t[0] === 'pr' && window.MSCSTATS) MSCSTATS.reset(); TAB = t[0]; PICK = ''; say(''); draw(); load().catch(function () {}); }; n.appendChild(b); });
+    var on = n.querySelector('.on'); if (on && on.offsetLeft + on.offsetWidth > n.clientWidth) n.scrollLeft = on.offsetLeft - 40;
     /* the codes and the notices go out through the owner's MSC mailbox: a change of its password stops them without a word */
     if (D.mail.set && D.mail.bad) {
       var c = el('div', 'c'); c.style.borderColor = '#b3261e';
@@ -400,7 +442,7 @@
     VIEW[TAB](m);
   }
   function load() {
-    return call('list', { log: 500 }).then(function (r) { D = r; if ((document.activeElement && /INPUT|TEXTAREA/.test(document.activeElement.tagName) && TAB === 'set') || document.querySelector('.ask') || PBUSY || STEPS) return; draw(); }, function (e) {
+    return call('list', { log: 20 }).then(function (r) { D = r; if ((document.activeElement && /INPUT|TEXTAREA/.test(document.activeElement.tagName) && (TAB === 'set' || TAB === 'pr')) || document.querySelector('.ask') || PBUSY || STEPS) return; draw(); }, function (e) {
       if (e.st !== 'no' || !ME) throw e;                                       // removed on another panel: nothing of it stays here
       ME = null; D = null; KEYS = {}; INV = null;
       return Promise.all([del('me'), del('keys')]).then(function () { $('nav').textContent = ''; $('who').textContent = ''; setup(); say('This browser was removed from the owner’s browsers. The data keys were deleted here.', 'warn'); });

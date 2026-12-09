@@ -344,6 +344,25 @@
     var x = { t: Date.now(), ev: ev, i: info || '', on: !(self.navigator && self.navigator.onLine === false) };
     return locked(function () { return get('glog').then(function (a) { a = (a || []).slice(-400); a.push(x); return put('glog', a); }); }).catch(function () {});
   }
+  /* r43 (09.12.2026, the owner's wish): was the page opened as an installed app (icon) or in a browser tab? The worker
+     writes "open" when it serves the data page but cannot see that; the page tells it at its first look (bridge.js,
+     state.json?m=app|tab). The mark goes on the last "open" not yet sent, at the end of its text: "<data version> app".
+     Same lock as gateState0, so it is there before the entries go to the server; an open already sent stays unmarked. */
+  function gateMark(m) {
+    if (m !== 'app' && m !== 'tab') return Promise.resolve();
+    return locked(function () {
+      return get('glog').then(function (a) {
+        a = a || [];
+        for (var i = a.length - 1; i >= 0; i--) {
+          var x = a[i];
+          if (x.ev !== 'open') continue;
+          if (x.m || Date.now() - x.t > 180000) return;
+          x.m = m; x.i = (x.i ? x.i + ' ' : '') + m;
+          return put('glog', a);
+        }
+      });
+    }).catch(function () {});
+  }
   /* access closed: the data, the photos and the keys of this device go */
   var GATEKEYS = ['cur', 'cfg', 'cfgp', 'phdeep', 'last', 'seen', 'phlist', 'phpacks', 'dev', 'gate', 'glog', 'maxt'];
   function gateWipe(why) {
@@ -836,6 +855,6 @@
              importFile: importFile, datTag: datTag, pendOf: pendOf, checkSource: checkSource, checkAndRecord: checkAndRecord, stateOf: stateOf,
              tokenOf: tokenOf, autoAllowed: autoAllowed, netType: netType, lastSlot: lastSlot,
              PHC: PHC, phSync: phSync, phPhoto: phPhoto, phVerify: phVerify, phDeep: phDeep, phLook: phLook, phPackOf: phPackOf, phState: phState,
-             gateStart: gateStart, gateSay: gateSay, gateState: gateState, gateHold: gateHold, gateNote: gateNote, gateWipe: gateWipe, GATEKEYS: GATEKEYS, BC: BC, ask: ask, helper: helper, openPart: openPart,
+             gateStart: gateStart, gateSay: gateSay, gateState: gateState, gateHold: gateHold, gateNote: gateNote, gateMark: gateMark, gateWipe: gateWipe, GATEKEYS: GATEKEYS, BC: BC, ask: ask, helper: helper, openPart: openPart,
              get: get, put: put, del: del };
 })(self);

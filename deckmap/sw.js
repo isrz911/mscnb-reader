@@ -11,7 +11,7 @@
    - state.json: what is stored, for bridge.js. */
 importScripts('reader-core.js');
 
-var VER = 'r42';                 // r42: a new name of the cache, so that devices take the new index.html and bridge.js
+var VER = 'r43';                 // r43: a new name of the cache, so that devices take the new bridge.js (app or tab mark)
 var PREFIX = 'msc-reader:' + MSCR.SCOPE + ':';
 var SHELL = PREFIX + VER;
 var FILES = ['./', 'reader-core.js', 'bridge.js', 'reader.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
@@ -244,7 +244,10 @@ self.addEventListener('fetch', function (e) {
   if (rel === 'state.json') {
     if (u.searchParams.has('net')) pageNet = u.searchParams.get('net') === '1';
     var look = u.searchParams.get('check') === '1', now = u.searchParams.get('now') === '1';
-    e.respondWith(serveState(look, now));
+    /* r43: the page says app or tab; marked before a look can send the entries */
+    var mark = u.searchParams.has('m') ? MSCR.gateMark(u.searchParams.get('m')) : Promise.resolve();
+    var run = mark.then(function () { return serveState(look, now); }); stateRun = run;
+    e.respondWith(run);
     /* r19: photos after the look for data (in the background), or now on a tap ("ph=1&now=1") */
     var first = /^\d{4}$/.test(u.searchParams.get('first') || '') ? u.searchParams.get('first') : '';
     if (u.searchParams.get('ph') === '1') e.waitUntil(photos(now, first));

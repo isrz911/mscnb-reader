@@ -60,6 +60,8 @@
      (it does so at most once a minute): when the page opens, comes back on screen, or the network comes back, so a
      phone that was offline or closed at the time of a new snapshot gets it at once, without waiting for any schedule. */
   var mode = '';
+  /* r43: installed app (Home Screen icon, Edge or Chrome app) or a browser tab; sw.js puts it on the "open" entry */
+  var HOW = navigator.standalone === true || (window.matchMedia && matchMedia('(display-mode: standalone), (display-mode: fullscreen), (display-mode: minimal-ui), (display-mode: window-controls-overlay)').matches) ? 'app' : 'tab';
   /* r17: may data download by itself on this network? The same rule as reader-core.js autoAllowed(), told to the worker */
   function netAllowed() {
     var c = navigator.connection, t = c && c.type || '';
@@ -69,7 +71,7 @@
     return !/Android/i.test(navigator.userAgent);
   }
   function poll(look) {
-    return fetch('state.json?net=' + (netAllowed() ? 1 : 0) + (look && mode === 'auto' ? '&check=1&first=' + encodeURIComponent(phHullNow()) : ''), { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (s) {
+    return fetch('state.json?net=' + (netAllowed() ? 1 : 0) + '&m=' + HOW + (look && mode === 'auto' ? '&check=1&first=' + encodeURIComponent(phHullNow()) : ''), { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (s) {
       mode = s.mode; if (s.batch) { latest = s.batch; latestAt = s.at; } return s;
     }).catch(function () { return null; });
   }
