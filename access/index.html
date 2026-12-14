@@ -46,6 +46,8 @@
   .ask { background: #fff4d6; color: #4a3500; border-radius: 8px; padding: 12px 14px; margin-top: 10px; }
   .qr { display: block; width: min(340px, 100%); background: #fff; margin: 8px 0; } .qr path { fill: #000; } .big { font-size: 34px; font-weight: 700; letter-spacing: .1em; margin: 6px 0; font-variant-numeric: tabular-nums; }
   #msg { padding: 10px 16px; background: #fff4d6; color: #4a3500; } .hide { display: none !important; }
+  #net { margin: 12px 16px 0; padding: 10px 12px; border-radius: 10px; background: #fff4d6; color: #4a3500; font-size: 14px; display: flex; gap: 12px; align-items: center; justify-content: space-between; } #net.hide { display: none; }
+  #net button { flex: none; }
   /* r44: Log filters and paging; Usage, Stats and Person come from stats.js */
   .lseg { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 10px; } .lseg button { border: 1px solid var(--line); background: var(--card); color: var(--ink); border-radius: 18px; padding: 8px 13px; font: inherit; font-size: 14px; cursor: pointer; min-height: 40px; }
   .lseg button.on { background: var(--ink); color: #fff; border-color: var(--ink); } .lseg span { opacity: .65; margin-left: 3px; font-variant-numeric: tabular-nums; }
@@ -54,9 +56,11 @@
 </head>
 <body>
 <header><b>Owner panel</b><span id="who"></span><nav id="nav"></nav></header>
+<div id="net" class="hide" role="status"></div>
 <div id="msg" class="hide" role="status"></div>
-<main id="main"></main>
-<script src="stats.js?v=bb8f20e7"></script>
+<main id="main"><p class="m" id="wait">Opening…</p></main>
+<!-- r45: async: on a bad network this file must not keep the whole page white (14.12.2026, the owner's iPhone) -->
+<script async id="statsjs" src="stats.js?v=bb8f20e7"></script>
 <script>
 (function () {
   'use strict';
@@ -90,12 +94,38 @@
       };
     });
   }
+  /* r45: the panel opens without network, as CRM GE does: the page itself from the cache of sw.js, the last list from here
+     (encrypted with a key that cannot leave this browser; gone when the browser is removed from the owner's browsers) */
+  var WAIT = { list: 8000, invited: 8000, joined: 8000 }, READ = { list: 1, log: 1, usage: 1, invited: 1, joined: 1 }, OLD = 0;
+  function noNet(t) { var e = new Error(t); e.net = true; return e; }
+  function snapKey() { return get('snapkey').then(function (k) { return k || S.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']).then(function (n) { return put('snapkey', n).then(function () { return n; }); }); }); }
+  function keep(r) {
+    return snapKey().then(function (k) { var iv = crypto.getRandomValues(new Uint8Array(12)); return S.encrypt({ name: 'AES-GCM', iv: iv }, k, TE.encode(JSON.stringify(r))).then(function (c) { return ME ? put('snap', { iv: iv, c: c, at: Date.now() }) : null; }); }).catch(function () {});
+  }
+  function kept() {
+    return Promise.all([get('snap'), get('snapkey')]).then(function (a) {
+      return a[0] && a[1] ? S.decrypt({ name: 'AES-GCM', iv: a[0].iv }, a[1], a[0].c).then(function (b) { return { at: a[0].at, r: JSON.parse(new TextDecoder().decode(b)) }; }) : null;
+    }).catch(function () { return null; });
+  }
+  function net(text) {                                                          // '' = the connection is there
+    var n = $('net'), b;
+    n.textContent = ''; n.className = text ? '' : 'hide';
+    if (!text) return;
+    if (/…$/.test(text)) return add(n, el('span', '', text + ' Shown as of ' + when(OLD) + '.'));
+    b = el('button', 'x', 'Try again');
+    b.onclick = function () { b.disabled = true; b.textContent = 'Trying…'; load().catch(function (e) { say(e.message, 'warn'); }); };
+    add(n, el('span', '', text + '. ' + (D && OLD ? 'Shown as of ' + when(OLD) + '. ' : '') + 'If this is Wi-Fi without internet, turn Wi-Fi off.'), b);
+  }
   function say(t, cls) { $('msg').textContent = t || ''; $('msg').className = t ? (cls || '') : 'hide'; }
   function call(op, o, dev) {
     var raw = JSON.stringify(o || {}), time = Date.now(), m = dev || ME;
     return sha(raw).then(function (h) { return S.sign({ name: 'ECDSA', hash: 'SHA-256' }, m.sg, TE.encode('admin|' + op + '|' + time + '|' + h)); }).then(function (sig) {
-      return fetch('/gate/admin/' + op, { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json', 'X-Adm': m.id || '', 'X-Time': String(time), 'X-Sig': b64u(sig) }, body: raw });
-    }).then(function (r) { return r.json().catch(function () { throw new Error('HTTP ' + r.status); }); }).then(function (j) {
+      /* r45: a Wi-Fi without a way out gives no error, it gives nothing: after this time the request counts as "no connection" */
+      var ac = new AbortController(), tm = setTimeout(function () { ac.abort(); }, WAIT[op] || 25000);
+      return fetch('/gate/admin/' + op, { method: 'POST', cache: 'no-store', signal: ac.signal, headers: { 'Content-Type': 'application/json', 'X-Adm': m.id || '', 'X-Time': String(time), 'X-Sig': b64u(sig) }, body: raw })
+        .then(function (r) { return r.json().catch(function (e) { if (ac.signal.aborted) throw e; throw noNet('The server did not answer as it should (HTTP ' + r.status + ')'); }); })
+        .then(function (j) { clearTimeout(tm); return j; }, function (e) { clearTimeout(tm); throw e.net ? e : noNet(READ[op] ? 'No connection' : 'No connection: it is not known if this was done. Open the list again and look'); });
+    }).then(function (j) {
       if (j.st !== 'ok') { var e = new Error(j.st === 'time' ? 'the clock of this device is wrong' : j.st === 'no' ? 'this browser is not set up as the owner’s' : j.st === 'pin' ? 'wrong PIN: nothing was changed' : j.st === 'pinlock' ? 'too many wrong PINs: wait 15 minutes' : j.st === 'late' ? 'this code is used or older than 10 minutes: make a new one on the panel that works' : 'refused (' + j.st + ')'); e.st = j.st; throw e; }
       return j;
     });
@@ -441,11 +471,21 @@
     }
     VIEW[TAB](m);
   }
+  function busyNow() { return (document.activeElement && /INPUT|TEXTAREA/.test(document.activeElement.tagName) && (TAB === 'set' || TAB === 'pr')) || document.querySelector('.ask') || PBUSY || STEPS; }
   function load() {
-    return call('list', { log: 20 }).then(function (r) { D = r; if ((document.activeElement && /INPUT|TEXTAREA/.test(document.activeElement.tagName) && (TAB === 'set' || TAB === 'pr')) || document.querySelector('.ask') || PBUSY || STEPS) return; draw(); }, function (e) {
+    return call('list', { log: 20 }).then(function (r) { D = r; OLD = Date.now(); net(''); keep(r); if (!busyNow()) draw(); }, function (e) {
+      if (e.net) { if ($('wait')) $('wait').textContent = ''; net(e.message); return; }             // what is on the screen stays
       if (e.st !== 'no' || !ME) throw e;                                       // removed on another panel: nothing of it stays here
-      ME = null; D = null; KEYS = {}; INV = null;
-      return Promise.all([del('me'), del('keys')]).then(function () { $('nav').textContent = ''; $('who').textContent = ''; setup(); say('This browser was removed from the owner’s browsers. The data keys were deleted here.', 'warn'); });
+      ME = null; D = null; KEYS = {}; INV = null; OLD = 0;
+      return Promise.all([del('me'), del('keys'), del('snap'), del('snapkey')]).then(function () { net(''); $('nav').textContent = ''; $('who').textContent = ''; setup(); say('This browser was removed from the owner’s browsers. The data keys were deleted here.', 'warn'); });
+    });
+  }
+  /* r45: first the last list at once, then the new one */
+  function start() {
+    return kept().then(function (s) { if (!s || !ME || D) return load();
+      D = s.r; OLD = s.at; draw();
+      var t = setTimeout(function () { net('Connecting…'); }, 1500);                    // an old list never looks like a new one
+      return load().then(function () { clearTimeout(t); }, function (e) { clearTimeout(t); throw e; });
     });
   }
   function copyBtn(link) {
@@ -535,12 +575,17 @@
     if (j) del('join').catch(function () {});
     if (sec && ME && !bare && APPLE && !STAND) return appSteps();
     if (sec && (!ME || bare)) return joinView(sec);
-    if (ME && sec && STAND) { history.replaceState(null, '', location.pathname); return load(); }      // the icon's own address
+    if (ME && sec && STAND) { history.replaceState(null, '', location.pathname); return start(); }      // the icon's own address
     if (ME && sec) { history.replaceState(null, '', location.pathname); return load().then(function () { if (ME) say('This browser is already one of the owner’s and has a data key. Open the code on the other device.'); }); }
-    return ME ? load() : setup();
+    return ME ? start() : setup();
   }).catch(function (e) { say(e.message, 'warn'); });
   /* a new request shows by itself while the page is open */
   setInterval(function () { if (ME && D && !PBUSY && !document.hidden && TAB === 'req' && !document.querySelector('.ask') && !(document.activeElement && /INPUT|TEXTAREA/.test(document.activeElement.tagName))) load().catch(function () {}); }, 20000);
+  setInterval(function () { if (ME && !D && !document.hidden && !$('net').classList.contains('hide')) load().catch(function () {}); }, 20000);
+  window.addEventListener('online', function () { if (ME && !$('net').classList.contains('hide')) load().catch(function () {}); });
+  $('statsjs').addEventListener('load', function () { if (D && !busyNow()) draw(); });                 // its tabs come when it comes
+  /* the page for the next opening without network (sw.js); notifications use the same worker */
+  if ('serviceWorker' in navigator) swReady().catch(function () {});
   setInterval(askOwner, 2500);
   document.addEventListener('visibilitychange', askOwner);
   if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', function (e) { if (!ME || !D) return; if (e.data && e.data.t === 'open') { TAB = 'req'; PICK = ''; } load().catch(function () {}); });
