@@ -35,6 +35,7 @@
   h2 { font-size: 15px; margin: 20px 0 8px; color: var(--mut); font-weight: 600; }
   .c { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin: 0 0 10px; }
   .top { display: flex; gap: 12px; justify-content: space-between; align-items: flex-start; } .top b { font-size: 17px; } .num { font-size: 22px; font-weight: 700; letter-spacing: .08em; font-variant-numeric: tabular-nums; }
+  .ed { font-size: 13px; font-weight: 600; } .hf { font-size: 13px; font-weight: 700; color: #0369A1; }
   .m { color: var(--mut); font-size: 14px; overflow-wrap: anywhere; } .ok { color: var(--ok); } .err { color: var(--err); } .warn { color: var(--warn); }
   .b { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; } button.x { border: 1px solid #cfc9bb; background: #fff; border-radius: 8px; padding: 9px 16px; font: inherit; font-weight: 600; color: var(--ink); cursor: pointer; }
   button.x.p { background: var(--ink); color: #fff; border-color: var(--ink); } button.x.d { color: var(--err); } button.x:disabled { opacity: .5; }
@@ -66,7 +67,7 @@
   'use strict';
   var S = crypto.subtle, TE = new TextEncoder(), $ = function (id) { return document.getElementById(id); };
   var LG = { who: 'others', key: '', rows: null, more: false, n: null, own: [], since: 0, at: 0, busy: false };
-  var ME = null, D = null, TAB = 'req', KEYS = {}, PICK = '', INV = null, PBUSY = false, STEPS = false, ED = { crmge: 'CRM MSC GE', deckmap: 'MSC Deck Map' };
+  var ME = null, D = null, TAB = 'req', KEYS = {}, PICK = '', INV = null, PBUSY = false, STEPS = false, ED = { crmge: 'CRM MSC GE', deckmap: 'MSC Deck Map', hifog: 'MSC HiFog' };
   function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; }
   function add(p) { for (var i = 1; i < arguments.length; i++) if (arguments[i]) p.appendChild(arguments[i]); return p; }
   function b64u(buf) { var u = new Uint8Array(buf), s = ''; for (var i = 0; i < u.length; i++) s += String.fromCharCode(u[i]); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
@@ -262,9 +263,13 @@
       if (!list.length) m.appendChild(el('p', 'm', 'Nobody is waiting.'));
       list.forEach(function (x) {
         var who = D.people.filter(function (p) { return p.mail === x.mail; })[0], other = D.devices.filter(function (y) { return y.mail === x.mail && y.ed === x.ed && y.kind === x.kind && y.id !== x.id && (y.st === 'ok' || y.st === 'dup'); })[0], has = D.devices.filter(function (y) { return y.mail === x.mail && y.ed === x.ed && y.kind !== x.kind && y.st === 'ok'; }).map(function (y) { return y.ua; }).join('; '), c = el('div', 'c'), l = el('div');
+        /* r46 (15.12.2026): the edition in words of its own; a person who so far has only MSC HiFog (the contractor) asking for another one */
+        var onlyHf = x.ed !== 'hifog' && D.devices.some(function (y) { return y.mail === x.mail && y.ed === 'hifog' && y.st === 'ok'; }) && !D.devices.some(function (y) { return y.mail === x.mail && y.ed !== 'hifog' && y.st === 'ok'; }),
+          hfDom = x.ed !== 'hifog' && ((D.policy.eddom || {}).hifog || []).indexOf(x.mail.split('@')[1]) >= 0 && D.policy.domains.indexOf(x.mail.split('@')[1]) < 0;
+        add(l, el('div', x.ed === 'hifog' ? 'hf' : 'ed', 'Asks for ' + ED[x.ed]), onlyHf || hfDom ? el('div', 'warn', (onlyHf ? 'So far has access only to MSC HiFog. ' : 'Mail domain of MSC HiFog only. ') + 'This request is for ' + ED[x.ed] + '.') : null);
         add(l, el('b', '', x.name), x.job ? el('div', '', x.job) : null, el('div', 'm', x.mail), x.phone ? tel(x.phone) : null, el('div', 'm', x.ua + '  ·  ' + ED[x.ed] + (x.land ? '  ·  ' + x.land : '') + '  ·  ' + when(x.made)),
           el('div', x.proof ? 'ok' : 'warn', x.proof ? 'Mailbox proved by the code' : 'Ask ' + x.name + ' which number is on the screen: it must be ' + x.num + '. Call a number you know, not only the one typed here'),
-          who && who.st === 'expect' ? el('div', 'ok', 'You expect this person') : null, has ? el('div', 'm', 'Also has access on: ' + has) : null, other ? el('div', 'warn', (D.policy.one && !freeOf(x.mail) ? 'Has access on another ' + (x.kind === 'm' ? 'mobile device' : 'computer') + ', it will be closed: ' : 'Has access on another device: ') + other.ua + ', ' + other.num + ', last look ' + when(other.seen)) : null);
+          who && who.st === 'expect' ? el('div', 'ok', who.note === 'hifog' ? 'You expect this person for MSC HiFog' : 'You expect this person') : null, has ? el('div', 'm', 'Also has access on: ' + has) : null, other ? el('div', 'warn', (D.policy.one && !freeOf(x.mail) ? 'Has access on another ' + (x.kind === 'm' ? 'mobile device' : 'computer') + ', it will be closed: ' : 'Has access on another device: ') + other.ua + ', ' + other.num + ', last look ' + when(other.seen)) : null);
         add(c, add(el('div', 'top'), l, el('div', 'num', x.num)), add(el('div', 'b'),
           btn(other && D.policy.one && !freeOf(x.mail) ? 'Allow, close the other' : 'Allow', 'p', function () { return wrap(x.ed, x.id, x.pube).then(function (w) { return call('allow', w); }); }, x.proof ? '' : 'Did ' + x.name + ' tell you the number ' + x.num + '? Anybody can type somebody else’s e-mail, only the number shows who it is.'),
           btn('Refuse', 'd', function () { return call('deny', { did: x.id }); }, 'Refuse ' + x.name + '?')));
@@ -274,13 +279,15 @@
       if (code.length) { m.appendChild(el('h2', '', D.mail.set ? 'Got a code, not confirmed yet' : 'Begun, not sent')); code.forEach(function (x) { m.appendChild(add(el('div', 'c'), el('b', '', x.name), el('div', 'm', x.mail), devRow(x, [btn('Delete', 'd', function () { return call('deny', { did: x.id }); }, 'Delete this unfinished request of ' + x.name + '?')]))); }); }
       m.appendChild(el('h2', '', 'Expect a person'));
       var i = el('input'); i.type = 'email'; i.placeholder = 'name@company.com';
-      add(m, add(el('label', '', 'This address may ask for access even if its domain is not in the list'), i), btn('Add', '', function () { return call('expect', { mail: i.value }); }));
+      var hfo = el('input'), hfoL = el('label'); hfo.type = 'checkbox'; hfo.checked = true; hfo.style.cssText = 'width:auto;margin:0 8px 0 0'; add(hfoL, hfo); hfoL.appendChild(document.createTextNode('Only for MSC HiFog (the contractor)'));
+      add(m, add(el('label', '', 'This address may ask for access even if its domain is not in the list'), i), hfoL, btn('Add', '', function () { return call('expect', { mail: i.value, ed: hfo.checked ? 'hifog' : '' }); }));
     },
     ppl: function (m) {
       D.people.forEach(function (p) {
         var dv = D.devices.filter(function (x) { return x.mail === p.mail && ['ok', 'dup', 'off'].indexOf(x.st) >= 0; }), c = el('div', 'c');
         var last = dv.concat(D.devices.filter(function (x) { return x.mail === p.mail; })).filter(function (x) { return x.job || x.phone; })[0] || {};
         add(c, add(el('div', 'top'), add(el('div'), el('b', '', p.name || p.mail), last.job ? el('div', '', last.job) : null, el('div', 'm', p.mail), last.phone ? tel(last.phone) : null), el('div', p.st === 'ok' ? 'ok' : p.st === 'blocked' ? 'err' : 'm', p.st === 'ok' ? 'has access' : p.st === 'blocked' ? 'closed' : 'expected')));
+        if (p.note === 'hifog') c.appendChild(el('div', 'hf', 'MSC HiFog only: may not ask for the other editions'));
         if (D.policy.one) c.appendChild(el('div', p.free ? 'ok' : 'm', p.mail === D.own ? 'Any number of devices: your own address' : p.free ? 'Any number of devices' : 'One mobile device and one computer: a new one closes the one before'));
         dv.forEach(function (x) { c.appendChild(devRow(x, x.st === 'ok' ? [btn('Close', 'd', function (pin) { return call('off', { did: x.id, pin: pin }); }, 'Close this device of ' + p.name + '? Its data is removed at its next look.', true)] : [])); });
         add(c, add(el('div', 'b'), p.st === 'ok' || p.st === 'expect' ? btn('Close the person', 'd', function (pin) { return call('block', { mail: p.mail, pin: pin }); }, 'Close access of ' + (p.name || p.mail) + ' on all devices?', true) : btn('Open again', '', function () { return call('unblock', { mail: p.mail }); }),
@@ -337,10 +344,11 @@
         };
         m.appendChild(c);
       })();
-      var dom = el('textarea'); dom.rows = 4; dom.value = D.policy.domains.join('\n'); var days = el('input'); days.type = 'number'; days.min = 1; days.max = 365; days.value = D.policy.lease;
+      var dom = el('textarea'); dom.rows = 4; dom.value = D.policy.domains.join('\n');
+      var hfd = el('textarea'); hfd.rows = 2; hfd.value = ((D.policy.eddom || {}).hifog || []).join('\n'); var days = el('input'); days.type = 'number'; days.min = 1; days.max = 365; days.value = D.policy.lease;
       var one = el('input'), oneL = el('label'); one.type = 'checkbox'; one.checked = D.policy.one !== false; one.style.cssText = 'width:auto;margin:0 8px 0 0'; add(oneL, one); oneL.appendChild(document.createTextNode('Per person one mobile device (iPhone, iPad, Android) and one computer (Windows, Mac): a new one closes the one before of the same kind. Not for your own address, nor for people you give “Any number of devices” in People')); oneL.style.marginBottom = '12px';
-      add(m, el('h2', '', 'Who may ask'), add(el('label', '', 'Mail domains, one per line'), dom), add(el('label', '', 'Days a device may stay without a look at the server'), days), oneL,
-        btn('Save', 'p', function (pin) { return call('policy', { domains: dom.value.split(/[\s,;]+/), lease: +days.value, one: one.checked, pin: pin }); }, 'Change the rules?', true));
+      add(m, el('h2', '', 'Who may ask'), add(el('label', '', 'Mail domains, one per line'), dom), add(el('label', '', 'Mail domains for MSC HiFog only (the contractor), one per line'), hfd), add(el('label', '', 'Days a device may stay without a look at the server'), days), oneL,
+        btn('Save', 'p', function (pin) { return call('policy', { domains: dom.value.split(/[\s,;]+/), eddom: { hifog: hfd.value.split(/[\s,;]+/) }, lease: +days.value, one: one.checked, pin: pin }); }, 'Change the rules?', true));
       m.appendChild(el('h2', '', 'Data keys on this page'));
       Object.keys(ED).forEach(function (ed) { m.appendChild(el('p', KEYS[ed] ? 'ok' : 'm', ED[ed] + ': ' + (KEYS[ed] ? 'here' : 'not here'))); });
       m.appendChild(add(el('div', 'b'), btn('Take the keys from the reader in this browser', 'p', function () {
@@ -352,7 +360,7 @@
       })));
       var i = el('textarea'); i.rows = 3; i.autocapitalize = 'off'; i.spellcheck = false;
       add(m, add(el('label', '', 'Paste the old access link of an edition. It stays in this browser only.'), i), btn('Keep the key', '', function () {
-        var u = /\/(crmge|deckmap)\/?#(.*)$/.exec(i.value.trim()), k = u && new URLSearchParams(u[2]).get('k');
+        var u = /\/(crmge|deckmap|hifog)\/?#(.*)$/.exec(i.value.trim()), k = u && new URLSearchParams(u[2]).get('k');
         if (!k || unb(k).length !== 32) throw new Error('this is not an access link');
         KEYS[u[1]] = k; i.value = ''; return put('keys', KEYS);
       }));

@@ -3,7 +3,7 @@
    r45: only the page, stats.js and the icons are cached (no data, no keys). The page is always given from the cache, so a Wi-Fi
    without a way out cannot keep the screen white; a new version has another VER (build_site.py), is taken whole in the
    background and shows at the next opening. */
-var VER = '8d1af3f399', PREFIX = 'msc-access:', SHELL = PREFIX + VER;
+var VER = '424f5f5bf9', PREFIX = 'msc-access:', SHELL = PREFIX + VER;
 var FILES = ['./', 'stats.js?v=bb8f20e7', 'icon-180.png?v=918b8af9', 'icon-192.png?v=918b8af9'];
 self.addEventListener('install', function (e) {
   e.waitUntil(caches.open(SHELL).then(function (c) {

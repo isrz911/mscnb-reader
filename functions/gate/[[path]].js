@@ -37,7 +37,10 @@ const TICKET = 15 * 60 * 1000, CODE_LIFE = 15 * 60 * 1000, HOUR = 3600000, INVIT
    before of the same kind. r41 (02.12.2026, the owner: "I am the administrator, I decide how many I have"): not for the owner's own
    address (ADMIN_MAIL) and not for people the owner marks "any number of devices" (people.free). */
 const domainsOf = (s) => [...new Set(String(s || '').toLowerCase().split(/[\s,;]+/).map((x) => x.replace(/^@/, '')).filter((x) => /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(x)))].slice(0, 30);
-let DEF = { domains: [], lease: 30, one: true };
+let DEF = { domains: [], lease: 30, one: true, eddom: {} };
+/* 15.12.2026 (the owner: "those of the domain or those I add by hand"): domains that may ask for ONE edition only (eddom, for
+   instance the contractor's domain for hifog), beside the domains of every edition; an address added by hand works as before */
+const eddomOf = (o) => { const r = {}; for (const e of Object.keys(TITLE)) { const d = domainsOf((o && Array.isArray(o[e]) ? o[e] : []).join(' ')); if (d.length) r[e] = d; } return r; };
 const TE = new TextEncoder();
 
 function headers(extra) {
@@ -188,7 +191,8 @@ async function push(c, msg, only) {
   } catch (e) { out.failed++; }
   return out;
 }
-const TITLE = { crmge: 'CRM MSC GE', deckmap: 'MSC Deck Map' };
+/* 15.12.2026: hifog = the HiFog sheet alone (reader /hifog/), for the contractor that installs the system */
+const TITLE = { crmge: 'CRM MSC GE', deckmap: 'MSC Deck Map', hifog: 'MSC HiFog' };
 function codeMail(ed, lang, code, to) {
   const t = TITLE[ed] || 'MSC', it = lang === 'it';
   return { kind: 'code', to, subject: it ? `${t}: codice ${code}` : `${t}: code ${code}`,
@@ -223,7 +227,12 @@ async function start(c, b) {
   if (old && old.st !== 'code') return J({ st: old.st === 'ok' ? 'wait' : old.st, did: id, n: old.n1, num: numOf(id) });
   if (await slow(c, mail)) return J({ st: 'slow' });
   if (who && who.st === 'blocked') { await log(c, 'refused', { mail, info: 'blocked person, ' + name }).run(); return J({ st: 'no' }); }
-  if (!(who && (who.st === 'ok' || who.st === 'expect')) && pol.domains.indexOf(mail.split('@')[1]) < 0) {
+  const dom = mail.split('@')[1];
+  /* r46: a person known for MSC HiFog only (expected "only for MSC HiFog", note 'hifog', or allowed so far only on hifog) may not ask
+     for the other editions through that; the domain lists still count */
+  let known = !!(who && (who.st === 'ok' || who.st === 'expect'));
+  if (known && c.ed !== 'hifog') known = who.note !== 'hifog';
+  if (!known && pol.domains.indexOf(dom) < 0 && ((pol.eddom || {})[c.ed] || []).indexOf(dom) < 0) {
     await log(c, 'refused', { mail, info: 'domain, ' + name }).run(); return J({ st: 'domain' });
   }
   const d = { id, mail, name, lang: b.lang === 'it' ? 'it' : 'en', ua: clean(b.ua, 120), n1: rand(12) };
@@ -441,7 +450,9 @@ async function admin(c, op, raw) {
     if (!d || ['wait', 'code', 'dup', 'no', 'off'].indexOf(d.st) < 0) return J({ st: 'bad' }, 400);
     const again = d.st === 'dup' && d.wrap;
     if (!again && !(b.eph && b.iv && b.wrap && String(b.wrap).length < 400 && (await point(b.eph, 'ECDH')))) return J({ st: 'bad' }, 400);
-    const list = [c.db.prepare("INSERT INTO people (mail, name, st, since, note) VALUES (?, ?, 'ok', ?, '') ON CONFLICT (mail) DO UPDATE SET st = 'ok', name = CASE WHEN people.name = '' THEN excluded.name ELSE people.name END").bind(d.mail, d.name, c.now),
+    /* r46: note 'hifog' = known for MSC HiFog only: a new person allowed on hifog gets it, an allow on another edition clears it */
+    const list = [c.db.prepare("INSERT INTO people (mail, name, st, since, note) VALUES (?, ?, 'ok', ?, ?) ON CONFLICT (mail) DO UPDATE SET st = 'ok', name = CASE WHEN people.name = '' THEN excluded.name ELSE people.name END" +
+      (d.ed === 'hifog' ? '' : ", note = CASE WHEN people.note = 'hifog' THEN '' ELSE people.note END")).bind(d.mail, d.name, c.now, d.ed === 'hifog' ? 'hifog' : ''),
       log(c, again ? 'allow-again' : 'allow', { ed: d.ed, did: d.id, mail: d.mail, info: d.name + ' / ' + numOf(d.id) })];
     const pol = await policy(c.db);
     const who = await c.db.prepare('SELECT free FROM people WHERE mail = ?').bind(d.mail).first();
@@ -467,8 +478,9 @@ async function admin(c, op, raw) {
     const m = mailOf(b.mail);
     if (!m) return J({ st: 'bad' }, 400);
     const st = op === 'block' ? 'blocked' : op === 'unblock' ? 'ok' : 'expect';
-    const list = [c.db.prepare('INSERT INTO people (mail, name, st, since, note) VALUES (?, ?, ?, ?, ?) ON CONFLICT (mail) DO UPDATE SET st = ' + (op === 'expect' ? "CASE WHEN people.st = 'ok' THEN 'ok' ELSE excluded.st END" : 'excluded.st'))
-      .bind(m, clean(b.name, 60), st, c.now, ''), log(c, op, { mail: m, info: clean(b.name, 60) })];
+    const hf = op === 'expect' && b.ed === 'hifog' ? 'hifog' : '';             // r46: expected only for MSC HiFog
+    const list = [c.db.prepare('INSERT INTO people (mail, name, st, since, note) VALUES (?, ?, ?, ?, ?) ON CONFLICT (mail) DO UPDATE SET st = ' + (op === 'expect' ? "CASE WHEN people.st = 'ok' THEN 'ok' ELSE excluded.st END, note = CASE WHEN people.st = 'ok' THEN people.note ELSE excluded.note END" : 'excluded.st'))
+      .bind(m, clean(b.name, 60), st, c.now, hf), log(c, op, { mail: m, info: clean(b.name, 60) + (hf ? ' (MSC HiFog only)' : '') })];
     if (op === 'block') list.push(c.db.prepare("UPDATE devices SET st = 'off', tk = NULL, wrap = NULL WHERE mail = ? AND st <> 'no'").bind(m));
     return done(list);
   }
@@ -507,8 +519,11 @@ async function admin(c, op, raw) {
     return done([c.db.prepare('DELETE FROM admins WHERE id = ?').bind(x.id), c.db.prepare('DELETE FROM invites WHERE adm = ?').bind(x.id), c.db.prepare('DELETE FROM push WHERE adm = ?').bind(x.id), log(c, 'admin-off', { info: x.name + ', removed on ' + a.name })]);
   }
   if (op === 'policy') {
-    const p = { domains: domainsOf((Array.isArray(b.domains) ? b.domains : []).join(' ')), lease: Math.max(1, Math.min(365, Math.round(+b.lease || 30))), one: b.one !== false };
-    return done([c.db.prepare("INSERT OR REPLACE INTO policy (k, v) VALUES ('main', ?)").bind(JSON.stringify(p)), log(c, 'policy', { info: p.domains.join(' ') + ', ' + p.lease + ' d, ' + (p.one ? 'one mobile and one computer' : 'several devices') })]);
+    const old = await policy(c.db);
+    const p = { domains: domainsOf((Array.isArray(b.domains) ? b.domains : []).join(' ')), lease: Math.max(1, Math.min(365, Math.round(+b.lease || 30))), one: b.one !== false,
+      eddom: b.eddom && typeof b.eddom === 'object' ? eddomOf(b.eddom) : eddomOf(old.eddom) };   // a panel of before r46 sends no eddom: kept
+    const ex = Object.keys(p.eddom).map((e) => '; only ' + TITLE[e] + ': ' + p.eddom[e].join(' ')).join('');
+    return done([c.db.prepare("INSERT OR REPLACE INTO policy (k, v) VALUES ('main', ?)").bind(JSON.stringify(p)), log(c, 'policy', { info: p.domains.join(' ') + ex + ', ' + p.lease + ' d, ' + (p.one ? 'one mobile and one computer' : 'several devices') })]);
   }
   /* r44: the whole log, page by page back to the very first entry (nothing is ever deleted); who: others, mine, system, all */
   if (op === 'log') {
@@ -539,7 +554,7 @@ export async function onRequest(context) {
   const c = { request, env, db: env.DB, ed: path[0], now: Date.now(), origin: u.origin, land: clean((request.cf && request.cf.country) || request.headers.get('CF-IPCountry') || '', 4), waitUntil: (p) => context.waitUntil(p) };
   /* the network address itself is not kept: only its keyed fingerprint of this day, for the limits */
   c.ip = (await sha((env.ADMIN_BOOT || 'x') + '|' + Math.floor(c.now / (24 * HOUR)) + '|' + (request.headers.get('CF-Connecting-IP') || ''))).slice(0, 16);
-  DEF = { domains: domainsOf(env.GATE_DOMAINS), lease: 30, one: true };
+  DEF = { domains: domainsOf(env.GATE_DOMAINS), lease: 30, one: true, eddom: {} };
   await schema(env.DB);
   if (c.ed !== 'admin' && !TITLE[c.ed]) return nothing();
   if (c.ed !== 'admin' && path[1] === 'data') return data(c, path.slice(2));
