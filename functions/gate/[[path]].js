@@ -354,6 +354,12 @@ async function data(c, rest) {
   h.set('Content-Length', String(p.size - from));
   if (from) h.set('X-From', String(from));
   if (request.method === 'HEAD') return new Response(null, { status: 200, headers: h });
+  if (p.r2) {                                                         // 20.12.2026: the pack is one object in R2 (bucket bound as PH)
+    if (!env.PH) return nothing();
+    const o = await env.PH.get(p.r2, from ? { range: { offset: from } } : undefined);
+    if (!o || !o.body) return nothing();
+    return new Response(o.body, { status: 200, headers: h });
+  }
   const key = (i) => c.ed + ':ph:' + rest[1] + ':' + p.etag + ':' + i, n = p.parts || 1;
   const i0 = n > 1 ? Math.min(n - 1, Math.floor(from / PART)) : 0, skip = from - i0 * PART;
   const first = await env.DATA.get(key(i0), { type: 'stream' });
