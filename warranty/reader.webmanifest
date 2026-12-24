@@ -1,0 +1,22 @@
+{
+ "name": "MSC GFR",
+ "short_name": "GFR",
+ "id": "./",
+ "start_url": "./",
+ "scope": "./",
+ "display": "standalone",
+ "background_color": "#F4F2EE",
+ "theme_color": "#000A3C",
+ "icons": [
+  {
+   "src": "icon-192.png?v=6046867a",
+   "sizes": "192x192",
+   "type": "image/png"
+  },
+  {
+   "src": "icon-512.png?v=6046867a",
+   "sizes": "512x512",
+   "type": "image/png"
+  }
+ ]
+}
