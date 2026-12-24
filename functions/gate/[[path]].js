@@ -214,7 +214,7 @@ async function slow(c, mail) {
 }
 async function waiting(c, d, proof) {
   await c.db.batch([c.db.prepare("UPDATE devices SET st = 'wait', proof = ?, code = NULL WHERE id = ?").bind(proof, d.id), log(c, proof ? 'proved' : 'nomail', { did: d.id, mail: d.mail, info: d.name })]);
-  c.waitUntil(push(c, { kind: 'ask', title: 'Access request: ' + d.name, body: [d.job, d.mail, d.ua, 'Number ' + numOf(d.id)].filter(Boolean).join('\n'), tag: 'ask-' + d.id }));
+  c.waitUntil(push(c, { kind: 'ask', title: (TITLE[c.ed] || 'MSC') + ': access request, ' + d.name, body: ['Asks for ' + (TITLE[c.ed] || c.ed), d.job, d.mail, d.ua, 'Number ' + numOf(d.id)].filter(Boolean).join('\n'), tag: 'ask-' + d.id }));
   if (c.env.ADMIN_MAIL && mailSet(c)) await send(c, { kind: 'admin', to: c.env.ADMIN_MAIL, subject: `${TITLE[c.ed]}: access request, ${d.name}`,
     text: `${d.name} <${d.mail}>\n${d.ua}\nNumber ${numOf(d.id)}\nMailbox ${proof ? 'proved by the code' : 'NOT proved (no mail came): call and compare the number'}\n\nAllow or refuse: ${c.origin}/access/` });
 }

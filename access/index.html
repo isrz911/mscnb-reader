@@ -29,13 +29,14 @@
   body { margin: 0; min-height: 100vh; background: var(--bg); color: var(--ink); font: 16px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
   header { position: sticky; top: 0; z-index: 5; background: var(--ink); color: #fff; padding: calc(12px + env(safe-area-inset-top)) 16px 0; }
   header b { font-size: 18px; } header span { opacity: .75; font-size: 13px; margin-left: 8px; }
-  nav { display: flex; gap: 18px; margin-top: 8px; } nav button { background: none; border: 0; border-bottom: 3px solid transparent; color: #fff; opacity: .7; font: inherit; font-size: 15px; padding: 8px 0; cursor: pointer; }
+  nav { display: flex; gap: 18px; margin-top: 8px; overflow-x: auto; scrollbar-width: none; } nav button { flex: none; white-space: nowrap; background: none; border: 0; border-bottom: 3px solid transparent; color: #fff; opacity: .7; font: inherit; font-size: 15px; padding: 8px 0; cursor: pointer; }
   nav button.on { opacity: 1; border-color: #C9A86A; }
   main { max-width: 760px; margin: 0 auto; padding: 14px 16px 40px; }
   h2 { font-size: 15px; margin: 20px 0 8px; color: var(--mut); font-weight: 600; }
   .c { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin: 0 0 10px; }
   .top { display: flex; gap: 12px; justify-content: space-between; align-items: flex-start; } .top b { font-size: 17px; } .num { font-size: 22px; font-weight: 700; letter-spacing: .08em; font-variant-numeric: tabular-nums; }
   .ed { font-size: 13px; font-weight: 600; } .hf { font-size: 13px; font-weight: 700; color: #0369A1; }
+  .res { display: flex; align-items: center; gap: 10px; font-size: 18px; font-weight: 700; margin: 0 0 8px; } .res img { width: 40px; height: 40px; border-radius: 9px; flex: none; }
   .m { color: var(--mut); font-size: 14px; overflow-wrap: anywhere; } .ok { color: var(--ok); } .err { color: var(--err); } .warn { color: var(--warn); }
   .b { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; } button.x { border: 1px solid #cfc9bb; background: #fff; border-radius: 8px; padding: 9px 16px; font: inherit; font-weight: 600; color: var(--ink); cursor: pointer; }
   button.x.p { background: var(--ink); color: #fff; border-color: var(--ink); } button.x.d { color: var(--err); } button.x:disabled { opacity: .5; }
@@ -249,8 +250,16 @@
     refused: 'refused', badcode: 'wrong code', mailerr: 'the e-mail could not be sent', data: 'took new data', open: 'opened', 'open-off': 'opened without network', dup: 'DEVICE KEY IN TWO PLACES', policy: 'rules changed', 'admin-new': 'owner’s browser added', 'admin-refused': 'owner’s page: refused', 'admin-invite': 'code for one more owner’s browser', 'admin-off': 'owner’s browser removed', badpin: 'WRONG PIN', pin: 'PIN set or changed', free: 'device limit changed' };
   /* the phone typed in the form: a tap calls it; it does not prove who the person is */
   function tel(p) { var d = el('div', 'm'), a = el('a', '', p); a.href = 'tel:' + p.replace(/[^0-9+]/g, ''); a.style.color = 'inherit'; d.appendChild(a); return d; }
+  /* 24.12.2026 (user: it was not seen which page a request is for): the resource by name and with its icon; an edition this copy of
+     the panel does not know yet shows its own id, never "undefined" */
+  var DIR = { crmge: 'ge' };
+  function edN(e) { return ED[e] || 'MSC ' + String(e || '?').toUpperCase(); }
+  function resRow(x) {
+    var d = el('div', (x.ed === 'hifog' ? 'hf' : 'ed') + ' res'), i = el('img'); i.alt = ''; i.onerror = function () { i.remove(); }; i.src = '../' + (DIR[x.ed] || x.ed) + '/icon-192.png';
+    return add(d, i, el('span', '', 'Asks for ' + edN(x.ed)));
+  }
   function devRow(x, btns) {
-    var l = el('div'); add(l, el('div', '', x.ua || 'device'), el('div', 'm', x.num + '  ·  ' + ED[x.ed] + '  ·  ' + (x.st === 'ok' ? 'last look ' + when(x.seen) + (x.land ? ', ' + x.land : '') : x.st === 'dup' ? 'on hold: key in two places' : x.st === 'off' ? 'closed' : x.st === 'no' ? 'refused' : x.st)));
+    var l = el('div'); add(l, add(el('div'), el('b', '', edN(x.ed)), el('span', '', '  ·  ' + (x.ua || 'device'))), el('div', 'm', x.num + '  ·  ' + (x.st === 'ok' ? 'last look ' + when(x.seen) + (x.land ? ', ' + x.land : '') : x.st === 'dup' ? 'on hold: key in two places' : x.st === 'off' ? 'closed' : x.st === 'no' ? 'refused' : x.st)));
     return add(el('div', 'dev'), l, add.apply(null, [el('div', 'b')].concat(btns)));
   }
   /* r41: the owner's own address and people marked so keep every device they are allowed */
@@ -266,12 +275,12 @@
         /* r46 (15.12.2026): the edition in words of its own; a person who so far has only MSC HiFog (the contractor) asking for another one */
         var onlyHf = x.ed !== 'hifog' && D.devices.some(function (y) { return y.mail === x.mail && y.ed === 'hifog' && y.st === 'ok'; }) && !D.devices.some(function (y) { return y.mail === x.mail && y.ed !== 'hifog' && y.st === 'ok'; }),
           hfDom = x.ed !== 'hifog' && ((D.policy.eddom || {}).hifog || []).indexOf(x.mail.split('@')[1]) >= 0 && D.policy.domains.indexOf(x.mail.split('@')[1]) < 0;
-        add(l, el('div', x.ed === 'hifog' ? 'hf' : 'ed', 'Asks for ' + ED[x.ed]), onlyHf || hfDom ? el('div', 'warn', (onlyHf ? 'So far has access only to MSC HiFog. ' : 'Mail domain of MSC HiFog only. ') + 'This request is for ' + ED[x.ed] + '.') : null);
-        add(l, el('b', '', x.name), x.job ? el('div', '', x.job) : null, el('div', 'm', x.mail), x.phone ? tel(x.phone) : null, el('div', 'm', x.ua + '  ·  ' + ED[x.ed] + (x.land ? '  ·  ' + x.land : '') + '  ·  ' + when(x.made)),
+        add(l, resRow(x), onlyHf || hfDom ? el('div', 'warn', (onlyHf ? 'So far has access only to MSC HiFog. ' : 'Mail domain of MSC HiFog only. ') + 'This request is for ' + edN(x.ed) + '.') : null);
+        add(l, el('b', '', x.name), x.job ? el('div', '', x.job) : null, el('div', 'm', x.mail), x.phone ? tel(x.phone) : null, el('div', 'm', x.ua + (x.land ? '  ·  ' + x.land : '') + '  ·  ' + when(x.made)),
           el('div', x.proof ? 'ok' : 'warn', x.proof ? 'Mailbox proved by the code' : 'Ask ' + x.name + ' which number is on the screen: it must be ' + x.num + '. Call a number you know, not only the one typed here'),
           who && who.st === 'expect' ? el('div', 'ok', who.note === 'hifog' ? 'You expect this person for MSC HiFog' : 'You expect this person') : null, has ? el('div', 'm', 'Also has access on: ' + has) : null, other ? el('div', 'warn', (D.policy.one && !freeOf(x.mail) ? 'Has access on another ' + (x.kind === 'm' ? 'mobile device' : 'computer') + ', it will be closed: ' : 'Has access on another device: ') + other.ua + ', ' + other.num + ', last look ' + when(other.seen)) : null);
         add(c, add(el('div', 'top'), l, el('div', 'num', x.num)), add(el('div', 'b'),
-          btn(other && D.policy.one && !freeOf(x.mail) ? 'Allow, close the other' : 'Allow', 'p', function () { return wrap(x.ed, x.id, x.pube).then(function (w) { return call('allow', w); }); }, x.proof ? '' : 'Did ' + x.name + ' tell you the number ' + x.num + '? Anybody can type somebody else’s e-mail, only the number shows who it is.'),
+          btn(other && D.policy.one && !freeOf(x.mail) ? 'Allow, close the other' : 'Allow', 'p', function () { return wrap(x.ed, x.id, x.pube).then(function (w) { return call('allow', w); }); }, x.proof ? '' : 'Access to ' + edN(x.ed) + '. Did ' + x.name + ' tell you the number ' + x.num + '? Anybody can type somebody else’s e-mail, only the number shows who it is.'),
           btn('Refuse', 'd', function () { return call('deny', { did: x.id }); }, 'Refuse ' + x.name + '?')));
         m.appendChild(c);
       });
