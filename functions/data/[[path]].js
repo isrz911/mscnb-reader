@@ -33,6 +33,10 @@ function nothing() {
   return new Response('Not found', { status: 404, headers: headers({ 'Content-Type': 'text/plain' }) });
 }
 
+/* 24.12.2026 (user: "Да, закрой"): editions given only through the gate (functions/gate, a device the owner allowed). The old access
+   link with the key gets the same 404 as a stranger; the key itself stays the same, so allowed devices go on without asking again. */
+const ONLY_GATE = ['gfr'];
+
 async function sha256hex(s) {
   const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s));
   return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, '0')).join('');
@@ -51,6 +55,7 @@ export async function onRequest(context) {
   const path = [].concat(params.path || []);
   const ed = String(path[0] || '');
   if (!/^[a-z0-9_-]{1,32}$/.test(ed)) return nothing();
+  if (ONLY_GATE.indexOf(ed) >= 0) return nothing();
   if (path.length > 1) return photos(context, ed, path.slice(1));
   if (path.length !== 1) return nothing();
   if (request.method !== 'GET' && request.method !== 'HEAD') {
