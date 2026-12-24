@@ -14,7 +14,7 @@
    without the key; without a manifest Safari keeps the page address. Added from script, so that Safari (which reads a
    manifest link as soon as it sees it) never gets it. */
 (function () {
-  var ua = navigator.userAgent, gate = '';             // r31: behind the gate the address has no key, so every browser gets the manifest
+  var ua = navigator.userAgent, gate = '/gate/gfr';             // r31: behind the gate the address has no key, so every browser gets the manifest
   /* r42: Android behind the gate gets no manifest. With one, Chrome's Install makes a real app package (WebAPK), which
      company-managed phones block ("not allowed by your administrator") or remove (27.11). Without it, Add to Home screen
      makes a plain shortcut to this page: nothing is installed; access, data and offline are the same (they live in Chrome). */
@@ -337,7 +337,7 @@
     show('b-inst', !!bip); show('b-how', IOS && !bip); show('b-idone', !bip);
     /* r42: words of an icon, not of a program (IT departments block "apps"): Android behind the gate = a shortcut,
        computers = the browser's own menu when it made no offer (none yet, or after "Not now") */
-    $('t-inst').textContent = fill(bip ? (ANDROID ? T.instAnd : T.instPcB) : IOS ? T.instIos : '' ? (ANDROID ? T.instSc : T.instPc) : T.inst, { s: SHORT });
+    $('t-inst').textContent = fill(bip ? (ANDROID ? T.instAnd : T.instPcB) : IOS ? T.instIos : '/gate/gfr' ? (ANDROID ? T.instSc : T.instPc) : T.inst, { s: SHORT });
     $('c-install').classList.toggle('attn', !!bip);
   }
 
@@ -426,7 +426,7 @@
   }
 
   /* ---------------------------------------------------------------- the gate (r27): a person gets access on this device */
-  var GATE = '', gTimer = 0, gMode = '';
+  var GATE = '/gate/gfr', gTimer = 0, gMode = '';
   function gErr(k, o) { var t = k ? fill(T.gE[k] || k, o || {}) : ''; $('g-err').textContent = t; $('g-err').className = k === 'sent' ? 'ok' : 'err'; show('g-err', !!t); }
   function gView(mode, g) {
     g = g || {}; gMode = mode; clearTimeout(gTimer);

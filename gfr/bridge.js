@@ -36,7 +36,7 @@
     add('meta', { name: 'application-name', content: 'GFR' });
     /* r42: Android behind the gate no manifest here either (index.html): with data stored the reader opens this page by
        itself, and Chrome's Install from here would make the app package (WebAPK) company phones block */
-    if ((!ios || '') && !('' && /Android/.test(ua))) add('link', { rel: 'manifest', href: 'reader.webmanifest' });
+    if ((!ios || '/gate/gfr') && !('/gate/gfr' && /Android/.test(ua))) add('link', { rel: 'manifest', href: 'reader.webmanifest' });
     /* r17: on an iPhone, in a Safari tab, the address of this page gets the access link (#k=...), so that an icon added
        from here works also as a Home Screen web app (which has storage of its own). Nothing goes to the network: the
        part after # stays in the browser. */

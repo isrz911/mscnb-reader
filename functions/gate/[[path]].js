@@ -192,7 +192,7 @@ async function push(c, msg, only) {
   return out;
 }
 /* 15.12.2026: hifog = the HiFog sheet alone (reader /hifog/), for the contractor that installs the system */
-/* 24.12.2026: gfr = GFR | Warranty (reader /warranty/), sensitive: only the owner's own address may ask, see start() */
+/* 24.12.2026: gfr = GFR | Warranty (reader /gfr/), sensitive: only the owner's own address may ask, see start() */
 const TITLE = { crmge: 'CRM MSC GE', deckmap: 'MSC Deck Map', hifog: 'MSC HiFog', gfr: 'MSC GFR' };
 function codeMail(ed, lang, code, to) {
   const t = TITLE[ed] || 'MSC', it = lang === 'it';
