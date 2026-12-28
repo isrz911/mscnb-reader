@@ -1,7 +1,7 @@
 {
  "name": "MSC GFR",
  "short_name": "GFR",
- "id": "./",
+ "id": "/gfr/",
  "start_url": "./",
  "scope": "./",
  "display": "standalone",
