@@ -1,7 +1,7 @@
 {
  "name": "CRM MSC GE",
  "short_name": "CRM GE",
- "id": "./",
+ "id": "/ge/",
  "start_url": "./",
  "scope": "./",
  "display": "standalone",
