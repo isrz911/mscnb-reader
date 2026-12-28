@@ -192,7 +192,9 @@ async function push(c, msg, only) {
   return out;
 }
 /* 15.12.2026: hifog = the HiFog sheet alone (reader /hifog/), for the contractor that installs the system */
-/* 24.12.2026: gfr = GFR | Warranty (reader /gfr/), sensitive: only the owner's own address may ask, see start() */
+/* 24.12.2026: gfr = GFR | Warranty (reader /gfr/), sensitive. Since 28.12.2026 (user) others may ask, but only from the
+   domains of GFRDOM, neither the domain lists nor known people count; the owner allows every device for gfr by itself: access to another edition gives nothing here, and the other way round */
+const GFRDOM = ['mscsite-it.co.uk'];
 const TITLE = { crmge: 'CRM MSC GE', deckmap: 'MSC Deck Map', hifog: 'MSC HiFog', gfr: 'MSC GFR' };
 function codeMail(ed, lang, code, to) {
   const t = TITLE[ed] || 'MSC', it = lang === 'it';
@@ -229,13 +231,13 @@ async function start(c, b) {
   if (await slow(c, mail)) return J({ st: 'slow' });
   if (who && who.st === 'blocked') { await log(c, 'refused', { mail, info: 'blocked person, ' + name }).run(); return J({ st: 'no' }); }
   const dom = mail.split('@')[1];
-  /* 24.12.2026 (user: GFR is very sensitive, for now only he uses it): neither the domain lists nor known people count here */
-  if (c.ed === 'gfr' && (!ownMail(c) || mail !== ownMail(c))) { await log(c, 'refused', { mail, info: 'GFR is only for the owner, ' + name }).run(); return J({ st: 'domain' }); }
   /* r46: a person known for MSC HiFog only (expected "only for MSC HiFog", note 'hifog', or allowed so far only on hifog) may not ask
      for the other editions through that; the domain lists still count */
+  /* 28.12.2026 (user): GFR = claims of the Owner against the yard: only people of these domains may ask */
+  if (c.ed === 'gfr' && GFRDOM.indexOf(dom) < 0 && mail !== ownMail(c)) { await log(c, 'refused', { mail, info: 'domain, ' + name }).run(); return J({ st: 'domain' }); }
   let known = !!(who && (who.st === 'ok' || who.st === 'expect'));
   if (known && c.ed !== 'hifog') known = who.note !== 'hifog';
-  if (c.ed === 'gfr') known = true;                                          // only the owner's own address comes this far
+  if (c.ed === 'gfr') known = true;                                          // only people of GFRDOM and the owner come this far
   if (!known && pol.domains.indexOf(dom) < 0 && ((pol.eddom || {})[c.ed] || []).indexOf(dom) < 0) {
     await log(c, 'refused', { mail, info: 'domain, ' + name }).run(); return J({ st: 'domain' });
   }
