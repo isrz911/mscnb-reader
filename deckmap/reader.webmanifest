@@ -1,7 +1,7 @@
 {
  "name": "MSC Deck Map",
  "short_name": "Deck Map",
- "id": "./",
+ "id": "/deckmap/",
  "start_url": "./",
  "scope": "./",
  "display": "standalone",
