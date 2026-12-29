@@ -195,7 +195,9 @@ async function push(c, msg, only) {
 /* 24.12.2026: gfr = GFR | Warranty (reader /gfr/), sensitive. Since 28.12.2026 (user) others may ask, but only from the
    domains of GFRDOM, neither the domain lists nor known people count; the owner allows every device for gfr by itself: access to another edition gives nothing here, and the other way round */
 const GFRDOM = ['mscsite-it.co.uk'];
-const TITLE = { crmge: 'CRM MSC GE', deckmap: 'MSC Deck Map', hifog: 'MSC HiFog', gfr: 'MSC GFR' };
+/* 29.12.2026 (user: "access only for my e-mail for now"): win95 = draft of the next project; only the owner's address may ask, nobody else */
+const OWNONLY = ['win95'];
+const TITLE = { crmge: 'CRM MSC GE', deckmap: 'MSC Deck Map', hifog: 'MSC HiFog', gfr: 'MSC GFR', win95: 'CRM GE Win95' };
 function codeMail(ed, lang, code, to) {
   const t = TITLE[ed] || 'MSC', it = lang === 'it';
   return { kind: 'code', to, subject: it ? `${t}: codice ${code}` : `${t}: code ${code}`,
@@ -235,9 +237,10 @@ async function start(c, b) {
      for the other editions through that; the domain lists still count */
   /* 28.12.2026 (user): GFR = claims of the Owner against the yard: only people of these domains may ask */
   if (c.ed === 'gfr' && GFRDOM.indexOf(dom) < 0 && mail !== ownMail(c)) { await log(c, 'refused', { mail, info: 'domain, ' + name }).run(); return J({ st: 'domain' }); }
+  if (OWNONLY.indexOf(c.ed) >= 0 && (!ownMail(c) || mail !== ownMail(c))) { await log(c, 'refused', { mail, info: 'owner only, ' + name }).run(); return J({ st: 'domain' }); }
   let known = !!(who && (who.st === 'ok' || who.st === 'expect'));
   if (known && c.ed !== 'hifog') known = who.note !== 'hifog';
-  if (c.ed === 'gfr') known = true;                                          // only people of GFRDOM and the owner come this far
+  if (c.ed === 'gfr' || OWNONLY.indexOf(c.ed) >= 0) known = true;                                          // only people of GFRDOM and the owner come this far
   if (!known && pol.domains.indexOf(dom) < 0 && ((pol.eddom || {})[c.ed] || []).indexOf(dom) < 0) {
     await log(c, 'refused', { mail, info: 'domain, ' + name }).run(); return J({ st: 'domain' });
   }
