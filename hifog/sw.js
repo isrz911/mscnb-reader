@@ -11,7 +11,7 @@
    - state.json: what is stored, for bridge.js. */
 importScripts('reader-core.js');
 
-var VER = 'r53';                 // new name of the cache on EVERY change of a page file or icon, else browsers keep the old page (28.12.2026: /gfr/ of 20.12 stayed)
+var VER = 'r54';                 // new name of the cache on EVERY change of a page file or icon, else browsers keep the old page (28.12.2026: /gfr/ of 20.12 stayed)
 var PREFIX = 'msc-reader:' + MSCR.SCOPE + ':';
 var SHELL = PREFIX + VER;
 var FILES = ['./', 'reader-core.js', 'bridge.js', 'reader.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png'];

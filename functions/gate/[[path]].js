@@ -211,10 +211,12 @@ async function newCode(c, d) {
   return send(c, codeMail(c.ed, d.lang, code, d.mail));
 }
 /* not more than 5 codes an hour to one address, 15 from one network, 200 a day in all */
-async function slow(c, mail) {
+/* 29.12.2026 (user: a person with a computer could not add the phone): somebody the owner has allowed or added by hand may ask 20 times
+   an hour and is not held up by the requests of others in the same network; the limit of the day for everybody stays */
+async function slow(c, mail, known) {
   const q = (w, v, ms) => c.db.prepare(`SELECT COUNT(*) AS n FROM log WHERE ev IN ('code', 'refused', 'nomail') AND at > ?${w}`).bind(...[c.now - ms].concat(v)).first();
   const [a, b, d] = await Promise.all([q(' AND mail = ?', [mail], HOUR), q(' AND ip = ?', [c.ip], HOUR), q('', [], 24 * HOUR)]);
-  return a.n >= 5 || b.n >= 15 || d.n >= 200;
+  return a.n >= (known ? 20 : 5) || (!known && b.n >= 15) || d.n >= 200;
 }
 async function waiting(c, d, proof) {
   await c.db.batch([c.db.prepare("UPDATE devices SET st = 'wait', proof = ?, code = NULL WHERE id = ?").bind(proof, d.id), log(c, proof ? 'proved' : 'nomail', { did: d.id, mail: d.mail, info: d.name })]);
@@ -230,7 +232,7 @@ async function start(c, b) {
   const id = (await sha(b.pubs + '|' + b.pube)).slice(0, 24), pol = await policy(c.db);
   const [old, who] = await Promise.all([c.db.prepare('SELECT * FROM devices WHERE id = ?').bind(id).first(), c.db.prepare('SELECT * FROM people WHERE mail = ?').bind(mail).first()]);
   if (old && old.st !== 'code') return J({ st: old.st === 'ok' ? 'wait' : old.st, did: id, n: old.n1, num: numOf(id) });
-  if (await slow(c, mail)) return J({ st: 'slow' });
+  if (await slow(c, mail, !!(who && (who.st === 'ok' || who.st === 'expect')))) return J({ st: 'slow' });
   if (who && who.st === 'blocked') { await log(c, 'refused', { mail, info: 'blocked person, ' + name }).run(); return J({ st: 'no' }); }
   const dom = mail.split('@')[1];
   /* r46: a person known for MSC HiFog only (expected "only for MSC HiFog", note 'hifog', or allowed so far only on hifog) may not ask
