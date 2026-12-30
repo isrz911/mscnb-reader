@@ -30,8 +30,8 @@
       for (var k in attrs) n.setAttribute(k, attrs[k]);
       h.appendChild(n);
     }
-    add('link', { rel: 'apple-touch-icon', href: 'icon-180.png?v=29400084' });
-    add('link', { rel: 'icon', href: 'icon-192.png?v=29400084' });
+    add('link', { rel: 'apple-touch-icon', href: 'icon-180.png?v=fd8f3599' });
+    add('link', { rel: 'icon', href: 'icon-192.png?v=fd8f3599' });
     add('meta', { name: 'apple-mobile-web-app-title', content: 'Win95' });
     add('meta', { name: 'application-name', content: 'Win95' });
     /* r42: Android behind the gate no manifest here either (index.html): with data stored the reader opens this page by
