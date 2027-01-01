@@ -196,8 +196,9 @@ async function push(c, msg, only) {
    domains of GFRDOM, neither the domain lists nor known people count; the owner allows every device for gfr by itself: access to another edition gives nothing here, and the other way round */
 const GFRDOM = ['mscsite-it.co.uk'];
 /* 29.12.2026 (user: "access only for my e-mail for now"): win95 = draft of the next project; only the owner's address may ask, nobody else */
-const OWNONLY = ['win95'];
-const TITLE = { crmge: 'CRM MSC GE', deckmap: 'MSC Deck Map', hifog: 'MSC HiFog', gfr: 'MSC GFR', win95: 'CRM GE Win95' };
+/* 01.01.2027 (user: a separate test ground): explorer = test page of corrections before they go to the guests, the owner only */
+const OWNONLY = ['win95', 'explorer'];
+const TITLE = { crmge: 'CRM MSC GE', deckmap: 'MSC Deck Map', hifog: 'MSC HiFog', gfr: 'MSC GFR', win95: 'CRM GE Win95', explorer: 'CRM GE Explorer' };
 function codeMail(ed, lang, code, to) {
   const t = TITLE[ed] || 'MSC', it = lang === 'it';
   return { kind: 'code', to, subject: it ? `${t}: codice ${code}` : `${t}: code ${code}`,

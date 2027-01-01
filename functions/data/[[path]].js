@@ -35,7 +35,7 @@ function nothing() {
 
 /* 24.12.2026 (user: "Да, закрой"): editions given only through the gate (functions/gate, a device the owner allowed). The old access
    link with the key gets the same 404 as a stranger; the key itself stays the same, so allowed devices go on without asking again. */
-const ONLY_GATE = ['gfr', 'win95'];
+const ONLY_GATE = ['gfr', 'win95', 'explorer'];
 
 async function sha256hex(s) {
   const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s));
